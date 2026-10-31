@@ -1,4 +1,3 @@
-"""Загрузка аудиокниг"""
 import asyncio
 import re
 import shutil
@@ -7,18 +6,17 @@ from pathlib import Path
 from typing import Optional, List, Tuple
 
 import aiofiles
+import httpx
 from rich.console import Console
 
 from src.config import URLS
 from src.downloader import YandexBooksDownloader
-from src.utils import SystemExitException, format_series_position
+from src.utils import SystemExitException
 
 console = Console()
 
 
 class AudiobooksDownloader:
-    """Загрузчик аудиокниг"""
-    
     def __init__(self, downloader: YandexBooksDownloader):
         self.downloader = downloader
 
@@ -69,13 +67,27 @@ class AudiobooksDownloader:
         playlist_url = URLS["audiobook_playlist"].format(uuid=uuid)
         try:
             playlist_data = await self.downloader.api_get(playlist_url)
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                raise
+            if verbose:
+                console.print(f"\n[red]Ошибка получения плейлиста:[/red] {e}")
+            else:
+                console.print(f"[red]   ✗   (недоступна)[/red]")
+            return False
         except Exception as e:
-            console.print(f"\n[red]Ошибка получения плейлиста:[/red] {e}")
+            if verbose:
+                console.print(f"\n[red]Ошибка получения плейлиста:[/red] {e}")
+            else:
+                console.print(f"[red]   ✗   (недоступна)[/red]")
             return False
         
         tracks = playlist_data.get("tracks", [])
         if not tracks:
-            console.print("\n[red]Треки не найдены[/red]")
+            if verbose:
+                console.print("\n[red]Треки не найдены[/red]")
+            else:
+                console.print(f"[red]   ✗   (недоступна)[/red]")
             return False
         
         tracks.sort(key=lambda x: x.get("number", 0))
@@ -106,23 +118,29 @@ class AudiobooksDownloader:
                 })
         
         if not chapters_info:
-            console.print("\n[red]Не найдены ссылки для скачивания аудио[/red]")
+            if verbose:
+                console.print("\n[red]Не найдены ссылки для скачивания аудио[/red]")
+            else:
+                console.print(f"[red]   ✗   (недоступна)[/red]")
             return False
         
         title = resource.get("title", "Неизвестное название")
         authors = resource.get("authors", [])
-        author = authors[0] if authors else "Неизвестный автор"
+        default_author = authors[0] if authors else "Неизвестный автор"
         
-        series_name = None
-        series_position = None
+        root_folder, series_name, series_position, is_series_root = self.downloader.resolve_book_hierarchy(
+            resource, metadata, default_author
+        )
         
-        if metadata.get("series_list") and isinstance(metadata["series_list"][0], dict):
-            first_series = metadata["series_list"][0]
-            series_name = first_series.get("title")
-            position = first_series.get("position_label", "1")
-            series_position = format_series_position(position)
-        
-        path = self.downloader.build_book_path(author, title, series_name, series_position)
+        path = self.downloader.build_book_path(
+            root_folder,
+            title,
+            series_name,
+            series_position,
+            ext=".m4b",
+            resource_uuid=uuid,
+            is_series_root=is_series_root,
+        )
         path.parent.mkdir(parents=True, exist_ok=True)
         
         m4b_path = Path(str(path) + ".m4b")
@@ -141,6 +159,8 @@ class AudiobooksDownloader:
         temp_dir = path.parent / f"temp_{uuid}"
         temp_dir.mkdir(parents=True, exist_ok=True)
         
+        if not verbose:
+            console.print()
         console.print(f"   [cyan]Скачивание глав ({len(chapters_info)} шт.)...[/cyan]")
         audio_files, successful_chapters = await self._download_chapters(chapters_info, temp_dir)
         
@@ -163,16 +183,6 @@ class AudiobooksDownloader:
             return False
 
     async def _download_chapters(self, chapters_info: List[dict], temp_dir: Path) -> Tuple[List[Path], List[dict]]:
-        """Параллельно скачивает главы (не более MAX_CONCURRENT_DOWNLOADS
-        одновременно, см. self.downloader.download_semaphore).
-
-        Возвращает списки только успешно скачанных файлов и
-        соответствующих им глав — списки синхронны по индексам, порядок
-        может не совпадать с порядком в chapters_info (т.к. загрузки
-        завершаются в произвольном порядке), но это не важно: дальше
-        файлы/главы всегда сопоставляются по номеру главы, а не по
-        позиции в списке (см. merge_chapters).
-        """
         total = len(chapters_info)
         done_count = 0
 
@@ -193,7 +203,7 @@ class AudiobooksDownloader:
                 return result
 
         results = await asyncio.gather(*[_download_one(c) for c in chapters_info])
-        console.print(" " * 40, end='\r')  # затираем строку прогресса
+        console.print(" " * 40, end='\r')
 
         audio_files = [r[0] for r in results if r]
         successful_chapters = [r[1] for r in results if r]
@@ -201,18 +211,11 @@ class AudiobooksDownloader:
 
     @staticmethod
     def _chapter_number_from_filename(path: Path) -> int:
-        """Извлекает номер главы из имени временного файла"""
         match = re.search(r'Глава_(\d+)\.m4a', path.name)
         return int(match.group(1)) if match else 0
 
     @staticmethod
     async def _get_audio_duration(path: Path) -> float:
-        """Точная длительность аудиофайла (в секундах) через ffprobe.
-
-        Используется вместо длительности из ответа API, чтобы разметка
-        глав всегда соответствовала фактическому содержимому файла
-        (без накопления ошибки округления/расхождений с API).
-        """
         cmd = [
             'ffprobe', '-v', 'error',
             '-show_entries', 'format=duration',
@@ -235,12 +238,6 @@ class AudiobooksDownloader:
         cover_data: Optional[bytes], 
         metadata: dict
     ) -> bool:
-        """Объединение глав в M4B с метаданными.
-
-        `chapters_info` должен содержать только те главы, файлы которых
-        реально скачаны (см. вызов из `download()`), в противном случае
-        разметка глав разойдётся с фактическим содержимым файла.
-        """
         temp_dir = output_path.parent / "merge_temp"
         temp_dir.mkdir(parents=True, exist_ok=True)
         
@@ -256,9 +253,6 @@ class AudiobooksDownloader:
             
             audio_files = sorted(audio_files, key=self._chapter_number_from_filename)
 
-            # Сопоставляем скачанные файлы с их главами по номеру (а не по
-            # позиции в списке) — так разметка не собьётся, если какая-то
-            # глава не была скачана и выпала из списка.
             chapters_by_number = {c.get("number"): c for c in chapters_info}
             ordered_chapters = [
                 chapters_by_number.get(self._chapter_number_from_filename(f), {})
@@ -277,14 +271,12 @@ class AudiobooksDownloader:
                     if metadata.get("title"):
                         await f.write(f"title={self._escape(metadata['title'])}\n")
 
-                    # Автор(ы) -> Artist, с дублированием в Author
                     authors = metadata.get("authors") or []
                     if authors:
                         authors_str = ", ".join(authors)
                         await f.write(f"artist={self._escape(authors_str)}\n")
                         await f.write(f"author={self._escape(authors_str)}\n")
 
-                    # Чтец(ы) -> Composer, с дублированием в Album Artist
                     narrators = metadata.get("narrators") or []
                     if narrators:
                         narrators_str = ", ".join(narrators)
@@ -295,9 +287,6 @@ class AudiobooksDownloader:
                         desc = metadata["annotation"].replace("\n", " ").replace("\r", " ")[:500]
                         await f.write(f"description={self._escape(desc)}\n")
                     
-                    # Жанры (topics) -> Genre; служебные метки формата
-                    # ("Виртуальный рассказчик", "Аудио") уже отфильтрованы
-                    # в extract_metadata()
                     if metadata.get("genres"):
                         await f.write(f"genre={self._escape(', '.join(metadata['genres']))}\n")
                     
@@ -331,19 +320,11 @@ class AudiobooksDownloader:
                             except (ValueError, TypeError):
                                 pass
 
-                # Разметка глав: смещение считаем по фактической длительности
-                # уже скачанных файлов (ffprobe), а не по данным из API —
-                # это гарантирует правильный офсет от начала аудиокниги,
-                # даже если какие-то главы не скачались или их
-                # длительность в API отличается от реальной.
-                # Все ffprobe-вызовы выполняются параллельно, а не по
-                # очереди — на десятках глав это заметно быстрее.
                 durations = await asyncio.gather(*[self._get_audio_duration(f) for f in audio_files])
 
                 cumulative_offset = 0.0
                 for chapter_file, chapter, duration in zip(audio_files, ordered_chapters, durations):
                     if duration <= 0:
-                        # Фолбэк на данные API, если ffprobe не смог определить длительность
                         duration = float(chapter.get("duration", 0) or 0)
 
                     chapter_title = chapter.get("title") or f"Глава {chapter.get('number', '')}"
@@ -367,10 +348,6 @@ class AudiobooksDownloader:
             else:
                 cmd.extend(['-c', 'copy', '-map_metadata', '1'])
             
-            # Все теги (включая artist/author/composer/album_artist/genre и
-            # главы) уже записаны в chapters_metadata_path и применяются
-            # через -map_metadata 1 выше. Оставляем только URL источника,
-            # который нигде больше не пишется.
             if metadata and metadata.get("source"):
                 cmd.extend(['-metadata', f'URL={metadata["source"]}'])
             
@@ -406,12 +383,6 @@ class AudiobooksDownloader:
 
     @staticmethod
     def _extract_year(pub_date) -> str:
-        """Извлекает год публикации из publication_date.
-
-        API может отдавать это поле по-разному: строкой ("2015-06-01"),
-        числом-таймстампом (секунды или миллисекунды) или null — код
-        должен корректно отработать в любом из случаев и не падать.
-        """
         if pub_date:
             if isinstance(pub_date, str):
                 candidate = pub_date.split("-")[0].strip()
@@ -427,5 +398,4 @@ class AudiobooksDownloader:
 
     @staticmethod
     def _escape(value: str) -> str:
-        """Экранирование специальных символов для FFMETADATA"""
         return str(value).replace('=', '\\=').replace(';', '\\;').replace('#', '\\#').replace('\\', '\\\\')

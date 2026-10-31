@@ -1,27 +1,31 @@
-"""Загрузка комиксов"""
 from pathlib import Path
+import httpx
 from rich.console import Console
 
 from src.config import URLS
 from src.downloader import YandexBooksDownloader
-from src.utils import format_series_position
 
 console = Console()
 
 
 class ComicsDownloader:
-    """Загрузчик комиксов"""
-    
     def __init__(self, downloader: YandexBooksDownloader):
         self.downloader = downloader
 
     async def download(self, resource: dict, verbose: bool = False) -> bool:
-        """Скачивание комикса в формате CBZ"""
         uuid = resource["uuid"]
         
         meta_url = URLS["comicbook_meta"].format(uuid=uuid)
         try:
             meta_data = await self.downloader.api_get(meta_url)
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                raise
+            if verbose:
+                console.print(f"[red]Пропуск (недоступна):[/red] {resource.get('title', 'Неизвестно')}")
+            else:
+                console.print(f"[red]   ✗   (недоступна)[/red]")
+            return False
         except Exception:
             if verbose:
                 console.print(f"[red]Пропуск (недоступна):[/red] {resource.get('title', 'Неизвестно')}")
@@ -46,36 +50,46 @@ class ComicsDownloader:
         
         title = resource.get("title", "Неизвестное название")
         authors = resource.get("authors", [])
-        author = authors[0] if authors else "Неизвестный автор"
+        default_author = authors[0] if authors else "Неизвестный автор"
         
-        series_name = None
-        series_position = None
+        root_folder, series_name, series_position, is_series_root = self.downloader.resolve_book_hierarchy(
+            resource, metadata, default_author
+        )
         
-        if metadata and metadata.get("series_list"):
-            first_series = metadata["series_list"][0]
-            series_name = first_series.get("title")
-            position = first_series.get("position_label", "1")
-            series_position = format_series_position(position)
-        
-        path = self.downloader.build_book_path(author, title, series_name, series_position)
+        path = self.downloader.build_book_path(
+            root_folder,
+            title,
+            series_name,
+            series_position,
+            ext=".cbz",
+            resource_uuid=uuid,
+            is_series_root=is_series_root,
+        )
         
         cbz_path = Path(str(path) + ".cbz")
         path.parent.mkdir(parents=True, exist_ok=True)
         
-        temp_path = path.parent / "temp_comicbook.cbz"
-        await self.downloader.download_file(download_url, temp_path)
-        
-        if temp_path.exists():
-            if temp_path != cbz_path:
-                if cbz_path.exists():
-                    cbz_path.unlink()
-                temp_path.rename(cbz_path)
-        
-        if cbz_path.exists():
-            file_size = cbz_path.stat().st_size
-            if verbose:
-                console.print(f"[green]Комикс загружен   ✓   ({file_size / 1024 / 1024:.1f} МБ)[/green]")
-            return True
-        else:
-            console.print("\n[red]Не удалось скачать комикс[/red]")
-            return False
+        temp_path = path.parent / f"temp_{uuid}.cbz"
+        try:
+            await self.downloader.download_file(download_url, temp_path)
+            
+            if temp_path.exists():
+                if temp_path != cbz_path:
+                    if cbz_path.exists():
+                        cbz_path.unlink()
+                    temp_path.rename(cbz_path)
+            
+            if cbz_path.exists():
+                file_size = cbz_path.stat().st_size
+                if verbose:
+                    console.print(f"[green]Комикс загружен   ✓   ({file_size / 1024 / 1024:.1f} МБ)[/green]")
+                return True
+            else:
+                console.print("\n[red]Не удалось скачать комикс[/red]")
+                return False
+        finally:
+            if temp_path.exists():
+                try:
+                    temp_path.unlink()
+                except Exception:
+                    pass

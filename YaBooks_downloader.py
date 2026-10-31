@@ -10,6 +10,7 @@ from typing import Optional, List, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+import httpx
 from rich.console import Console
 from rich.prompt import Prompt
 from rich.table import Table
@@ -24,8 +25,6 @@ from src.utils import SystemExitException
 
 console = Console()
 
-# Общие словари названий типов контента — раньше дублировались в нескольких
-# методах YaBooksApp с одинаковым содержимым.
 TYPE_NAMES_ICON = {"book": "📚 EPUB", "audiobook": "🎧 Аудиокниги", "comicbook": "🎨 Комиксы"}
 CONTENT_TYPE_LABELS = {"book": "Книга", "audiobook": "Аудиокнига", "comicbook": "Комикс"}
 CONTENT_TYPE_PLURAL = {"book": "книг", "audiobook": "аудиокниг", "comicbook": "комиксов"}
@@ -56,10 +55,6 @@ class YaBooksApp:
 
     @staticmethod
     def _candidate_ffmpeg_dirs() -> List[Path]:
-        """Типовые папки, куда разные пакетные менеджеры Windows кладут
-        ffmpeg/ffprobe, если PATH ещё не обновился в текущей сессии
-        терминала (после winget install PATH применяется только к новым
-        процессам, а не к уже открытому окну PowerShell)."""
         if sys.platform != "win32":
             return []
 
@@ -68,22 +63,17 @@ class YaBooksApp:
         program_data = os.environ.get("PROGRAMDATA")
         user_profile = os.environ.get("USERPROFILE")
 
-        # winget сам кладёт алиасы ffmpeg.exe/ffprobe.exe сюда
         if local_appdata:
             dirs.append(Path(local_appdata) / "Microsoft" / "WinGet" / "Links")
-            # Реальные бинарники пакета Gyan.FFmpeg (архив распаковывается
-            # в подпапку вида ffmpeg-X.Y-full_build/bin)
             packages_dir = Path(local_appdata) / "Microsoft" / "WinGet" / "Packages"
             if packages_dir.exists():
                 for pkg_dir in packages_dir.glob("Gyan.FFmpeg*"):
                     dirs.extend(pkg_dir.glob("*/bin"))
                     dirs.extend(pkg_dir.glob("bin"))
 
-        # Chocolatey
         if program_data:
             dirs.append(Path(program_data) / "chocolatey" / "bin")
 
-        # Scoop
         if user_profile:
             dirs.append(Path(user_profile) / "scoop" / "shims")
 
@@ -101,12 +91,6 @@ class YaBooksApp:
         if _exists('ffmpeg') and _exists('ffprobe'):
             return True
 
-        # FFmpeg мог быть установлен только что (например, через
-        # winget install ffmpeg) в текущей сессии терминала — PATH
-        # процесса ещё не обновился. Ищем в типовых папках установки и,
-        # если находим обе утилиты, добавляем папку в PATH этого процесса,
-        # чтобы дальнейшие вызовы ffmpeg/ffprobe (в том числе из
-        # audiobooks.py) находили их без перезапуска терминала.
         for directory in cls._candidate_ffmpeg_dirs():
             has_ffmpeg = (directory / "ffmpeg.exe").exists()
             has_ffprobe = (directory / "ffprobe.exe").exists()
@@ -126,9 +110,6 @@ class YaBooksApp:
         console.print("[yellow]Установите FFmpeg и повторите запуск скрипта.[/yellow]")
 
     async def ensure_audio_ready(self) -> bool:
-        """Проверяет наличие FFmpeg и (один раз за сеанс) спрашивает
-        качество аудио. Возвращает False, если загрузку аудиокниг
-        продолжать нельзя (нет FFmpeg или пользователь вышел из выбора)."""
         if not self.ffmpeg_available:
             self._print_no_ffmpeg()
             return False
@@ -147,6 +128,14 @@ class YaBooksApp:
     async def close(self):
         await self.downloader.close()
 
+    @staticmethod
+    def _extract_uuid_from_slug(raw_id: str) -> str:
+        if '-' in raw_id:
+            candidate = raw_id.rsplit('-', 1)[-1]
+            if 6 <= len(candidate) <= 12:
+                return candidate
+        return raw_id
+
     def parse_input_url(self, url: str) -> Tuple[Optional[str], Optional[str]]:
         url = url.strip()
         if '?' in url:
@@ -162,9 +151,9 @@ class YaBooksApp:
         for content_type, pattern in patterns.items():
             match = re.search(pattern, url)
             if match:
-                return content_type, match.group(1)
+                return content_type, self._extract_uuid_from_slug(match.group(1))
         if re.match(r'^[A-Za-z0-9_-]+$', url):
-            return None, url
+            return None, self._extract_uuid_from_slug(url)
         return None, None
 
     async def determine_resource_type(self, uuid: str) -> Optional[str]:
@@ -224,6 +213,11 @@ class YaBooksApp:
                     ok = await self.books.download(resource, metadata, verbose=True)
                 if ok:
                     return
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code == 404:
+                    console.print(f"[red]Пропуск (недоступна: 404):[/red] {title}")
+                    return
+                last_exception = e
             except Exception as e:
                 last_exception = e
 
@@ -237,8 +231,6 @@ class YaBooksApp:
             console.print(f"[red]Ошибка: {last_exception}[/red]")
 
     async def _download_batch(self, items: List[dict], content_type: str, plural: str) -> Tuple[int, List[str]]:
-        """Скачивает список ресурсов одного типа с прогрессом.
-        Возвращает (число успешных, список названий с ошибкой)."""
         label = CONTENT_TYPE_LABELS.get(content_type, "Книга")
         total = len(items)
         succeeded = 0
@@ -248,19 +240,15 @@ class YaBooksApp:
         for i, book in enumerate(items, 1):
             book_title = book.get('title', 'Неизвестно')
             console.print(f"[cyan]{label} {pad_number(i, total)}/{total}: {book_title}[/cyan]", end='')
-            if content_type == "audiobook":
-                console.print()
 
             ok = await self.download_resource(book, content_type)
 
             if ok:
                 succeeded += 1
                 if content_type != "audiobook":
-                    console.print(" [green]✓[/green]")
+                    console.print("   [green]✓[/green]")
             else:
                 failed.append(book_title)
-                if content_type != "audiobook":
-                    console.print(" [red]✗[/red]")
         return succeeded, failed
 
     @staticmethod
@@ -273,10 +261,32 @@ class YaBooksApp:
             console.print("[bold green]✓ Все книги скачаны[/bold green]")
 
     async def process_series(self, series_uuid: str):
+        temp_title = ""
+        try:
+            series_meta_data = await self.downloader.api_get(f"{BASE_URL if 'BASE_URL' in globals() else 'https://api.bookmate.yandex.net/api/v5'}/series/{series_uuid}")
+            s_obj = series_meta_data.get("series", series_meta_data)
+            if isinstance(s_obj, dict) and s_obj.get("title"):
+                temp_title = f"\"{s_obj['title']}\" "
+        except Exception:
+            pass
+
+        console.print(f"[dim]Получение списка книг серии {temp_title}...[/dim]")
         books = await self.downloader.get_series_books(series_uuid)
         if not books:
             console.print("[red]Книги в серии не найдены[/red]")
             return
+
+        unique_authors = {
+            self.downloader.format_author_name(b["authors"][0]).strip().lower()
+            for b in books
+            if b.get("authors") and b["authors"][0].strip()
+        }
+        is_multi_author = len(unique_authors) > 1
+        if is_multi_author:
+            series_title = await self.downloader.get_series_title(series_uuid, books)
+            for b in books:
+                b["multi_author_series"] = series_title
+                b["multi_author_series_uuid"] = series_uuid
 
         books_by_type = {}
         for book in books:
@@ -314,7 +324,6 @@ class YaBooksApp:
         if content_type == "audiobook" and not await self.ensure_audio_ready():
             return
 
-        label = CONTENT_TYPE_LABELS.get(content_type, "Книга")
         plural = CONTENT_TYPE_PLURAL.get(content_type, "книг")
 
         table = Table(title=f"Книги серии ({len(filtered)} шт.)")
@@ -341,27 +350,33 @@ class YaBooksApp:
         try:
             index = int(selected) - 1
             if 0 <= index < len(filtered):
-                await self.download_resource(filtered[index], content_type)
+                selected_book = filtered[index]
+                label = CONTENT_TYPE_LABELS.get(content_type, "Книга")
+                console.print(f"[cyan]{label}: {selected_book.get('title', 'Неизвестно')}[/cyan]", end='')
+                ok = await self.download_resource(selected_book, content_type)
+                if ok and content_type != "audiobook":
+                    console.print("   [green]✓[/green]")
             else:
-                console.print(f"[red]Неверный номер книги[/red]")
+                console.print("[red]Неверный номер книги[/red]")
         except ValueError:
             console.print("[red]Неверный выбор[/red]")
 
     async def process_author(self, author_uuid: str):
+        console.print("[dim]Получение списка всех книг автора...[/dim]")
         type_config = {
-            "book": ("📚 EPUB", URLS["author_books"].format(uuid=author_uuid)),
-            "audiobook": ("🎧 Аудиокниги", URLS["author_audiobooks"].format(uuid=author_uuid)),
-            "comicbook": ("🎨 Комиксы", URLS["author_comicbooks"].format(uuid=author_uuid)),
+            "book": ("📚 EPUB", URLS["author_books"].format(uuid=author_uuid), "books"),
+            "audiobook": ("🎧 Аудиокниги", URLS["author_audiobooks"].format(uuid=author_uuid), "audiobooks"),
+            "comicbook": ("🎨 Комиксы", URLS["author_comicbooks"].format(uuid=author_uuid), "comicbooks"),
         }
 
         books_count = {}
-        for rtype, (name, url) in type_config.items():
+        for rtype, (name, url, item_key) in type_config.items():
             try:
-                data = await self.downloader.api_get(url)
-                items = data.get("books", data.get("audiobooks", data.get("comicbooks", [])))
+                items = await self.downloader.get_paginated_items(url, item_key)
                 count = len(items)
                 books_count[rtype] = {"count": count, "type_name": name, "items": items}
-            except Exception:
+            except Exception as e:
+                console.print(f"[dim red]Не удалось получить {name}: {e}[/dim red]")
                 books_count[rtype] = {"count": 0, "type_name": name, "items": []}
 
         total = sum(v["count"] for v in books_count.values())
@@ -389,10 +404,15 @@ class YaBooksApp:
         plural = CONTENT_TYPE_PLURAL.get(content_type, "книг")
 
         books = []
+        seen_uuids = set()
         for item in items:
             resource = item.get("book") or item.get("audiobook") or item.get("comicbook") or item
+            res_uuid = resource.get("uuid", "")
+            if not res_uuid or res_uuid in seen_uuids:
+                continue
+            seen_uuids.add(res_uuid)
             books.append({
-                "uuid": resource.get("uuid", ""),
+                "uuid": res_uuid,
                 "title": resource.get("title", "Неизвестно"),
                 "authors": self.downloader.extract_authors(resource),
                 "resource_type": content_type,
@@ -402,7 +422,6 @@ class YaBooksApp:
         self._print_batch_summary(succeeded, len(books), failed)
 
     async def _download_once(self, resource: dict, content_type: str) -> bool:
-        """Одна попытка скачивания ресурса без повторов."""
         if content_type == "book":
             return await self.books.download(resource)
         elif content_type == "audiobook":
@@ -414,29 +433,28 @@ class YaBooksApp:
             return False
 
     async def download_resource(self, resource: dict, content_type: str) -> bool:
-        """Скачивание ресурса с повторными попытками.
-
-        Некоторые книги/аудиокниги/комиксы периодически отдают ошибку
-        "недоступна" при пакетной загрузке, хотя при единичной попытке
-        по прямой ссылке скачиваются нормально. Поэтому при неудаче
-        (как при False, так и при исключении) повторяем попытку до
-        DOWNLOAD_RETRY_ATTEMPTS раз с паузой DOWNLOAD_RETRY_DELAY
-        секунд перед следующей попыткой.
-        """
         last_exception: Optional[Exception] = None
         for attempt in range(1, DOWNLOAD_RETRY_ATTEMPTS + 1):
             last_exception = None
             try:
                 if await self._download_once(resource, content_type):
                     return True
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code == 404:
+                    console.print("   [red]✗ (недоступна: 404)[/red]")
+                    return False
+                last_exception = e
+                console.print("   [red]✗   (недоступна)[/red]")
             except Exception as e:
                 last_exception = e
+                console.print("   [red]✗   (недоступна)[/red]")
 
             if attempt < DOWNLOAD_RETRY_ATTEMPTS:
                 title = resource.get("title", "Неизвестно")
                 console.print(
                     f"[yellow]  Повтор попытки {attempt + 1}/{DOWNLOAD_RETRY_ATTEMPTS} "
-                    f"для \"{title}\"...[/yellow]"
+                    f"для \"{title}\"...[/yellow]",
+                    end='',
                 )
                 await asyncio.sleep(DOWNLOAD_RETRY_DELAY)
 
@@ -462,7 +480,7 @@ class YaBooksApp:
         elif url_arg:
             value = url_arg
         else:
-            console.print("[bold]Использование:[/bold] python YaBooks_downloader.py [ПАРАМЕТРЫ] [ССЫЛКА]\n")
+            console.print("[bold]Использование:[/bold] python YaBooks_downloader.py [ПАРАМЕТРЫ] [UUID или ССЫЛКА]\n")
             console.print("[bold]Параметры:[/bold]")
             console.print("  --max_bitrate    Загрузка аудиокниг в максимальном качестве")
             console.print("  --min_bitrate    Загрузка аудиокниг в минимальном качестве")
@@ -473,7 +491,7 @@ class YaBooksApp:
             else:
                 console.print("  аудиокнигу   https://books.yandex.ru/audiobooks/UUID [red]- требуется установка FFmpeg для загрузки аудиокниг![/red]")
             console.print("  комикс       https://books.yandex.ru/comicbooks/UUID")
-            console.print("  серию        https://books.yandex.ru/series/UUID")
+            console.print("  серию        https://books.yandrех.ru/series/UUID")
             console.print("  автора       https://books.yandex.ru/authors/UUID")
             console.print("\n[bold]Примеры:[/bold]")
             console.print("  python YaBooks_downloader.py AbCd1234")
@@ -493,11 +511,6 @@ class YaBooksApp:
                 console.print("[red]Не удалось определить тип ресурса[/red]")
                 return
 
-        # Для одиночной аудиокниги проверка FFmpeg/битрейта повторно
-        # выполняется внутри process_single_resource (ensure_audio_ready);
-        # для series/authors тип контента станет известен только после
-        # запроса состава, поэтому там она вызывается на месте.
-
         type_name_ru = RESOURCE_TYPE_NAMES_RU.get(content_type, content_type)
         console.print(f"[cyan]Определён тип: {type_name_ru}[/cyan]")
         if self.bitrate_set:
@@ -516,6 +529,7 @@ class YaBooksApp:
         except SystemExitException:
             console.print("[yellow]Выход...[/yellow]")
 
+
 async def main():
     app = YaBooksApp()
     await app.initialize()
@@ -523,6 +537,7 @@ async def main():
         await app.run()
     finally:
         await app.close()
+
 
 if __name__ == "__main__":
     try:

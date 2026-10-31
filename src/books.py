@@ -1,4 +1,3 @@
-"""Загрузка EPUB книг"""
 import os
 import tempfile
 import zipfile
@@ -11,19 +10,15 @@ from rich.console import Console
 
 from src.config import URLS
 from src.downloader import YandexBooksDownloader
-from src.utils import format_series_position
 
 console = Console()
 
 
 class BooksDownloader:
-    """Загрузчик EPUB книг"""
-    
     def __init__(self, downloader: YandexBooksDownloader):
         self.downloader = downloader
 
     async def download(self, resource: dict, metadata: Optional[dict] = None, verbose: bool = False) -> bool:
-        """Скачивание EPUB книги"""
         uuid = resource["uuid"]
         
         info = None
@@ -46,73 +41,77 @@ class BooksDownloader:
             return False
         
         title = metadata.get("title", "Неизвестное название")
-        author = metadata.get("authors", ["Неизвестный автор"])[0] if metadata.get("authors") else "Неизвестный автор"
+        default_author = metadata.get("authors", ["Неизвестный автор"])[0] if metadata.get("authors") else "Неизвестный автор"
 
-        series_name = None
-        series_position = None
-        
-        if metadata.get("series_list"):
-            first_series = metadata["series_list"][0]
-            series_name = first_series.get("title")
-            position = first_series.get("position_label", "1")
-            series_position = format_series_position(position)
+        root_folder, series_name, series_position, is_series_root = self.downloader.resolve_book_hierarchy(
+            resource, metadata, default_author
+        )
 
-        path = self.downloader.build_book_path(author, title, series_name, series_position)
+        path = self.downloader.build_book_path(
+            root_folder,
+            title,
+            series_name,
+            series_position,
+            ext=".epub",
+            resource_uuid=uuid,
+            is_series_root=is_series_root,
+        )
         path.parent.mkdir(parents=True, exist_ok=True)
         
-        temp_path = path.parent / "temp_ebook.epub"
-        
-        content_url = URLS["book_content"].format(uuid=uuid)
-        if verbose:
-            console.print("[dim]Скачивание книги...[/dim]")
-        await self.downloader.download_file(content_url, temp_path)
-        
-        if not temp_path.exists():
-            console.print("[red]Ошибка скачивания книги[/red]")
-            return False
-        
-        cover_url = metadata.get("cover_url")
-        if not cover_url:
-            cover_url = resource.get("cover", {}).get("large")
-        
-        cover_data = None
-        if cover_url:
-            try:
-                if verbose:
-                    console.print("[dim]Скачивание обложки...[/dim]")
-                import httpx
-                async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
-                    response = await client.get(cover_url)
-                    response.raise_for_status()
-                    cover_data = response.content
-            except Exception as e:
-                if verbose:
-                    console.print(f"[dim]Не удалось скачать обложку: {e}[/dim]")
-        
-        if cover_data:
+        temp_path = path.parent / f"temp_{uuid}.epub"
+        try:
+            content_url = URLS["book_content"].format(uuid=uuid)
             if verbose:
-                console.print("[dim]Замена обложки...[/dim]")
-            self.replace_cover(temp_path, cover_data)
-        
-        if verbose:
-            console.print("[dim]Обновление метаданных...[/dim]")
-        self.update_metadata(temp_path, metadata, info)
-        
-        epub_path = Path(str(path) + ".epub")
-        if epub_path.exists():
-            epub_path.unlink()
-        temp_path.rename(epub_path)
-        
-        if verbose:
-            console.print(f"[green]Книга загружена!   ✓[/green]")
-        return True
+                console.print("[dim]Скачивание книги...[/dim]")
+            await self.downloader.download_file(content_url, temp_path)
+            
+            if not temp_path.exists():
+                if verbose:
+                    console.print("[red]Ошибка скачивания книги[/red]")
+                return False
+            
+            cover_url = metadata.get("cover_url")
+            if not cover_url:
+                cover_url = resource.get("cover", {}).get("large")
+            
+            cover_data = None
+            if cover_url:
+                try:
+                    if verbose:
+                        console.print("[dim]Скачивание обложки...[/dim]")
+                    cover_data = await self.downloader.download_file_content(cover_url)
+                except Exception as e:
+                    if verbose:
+                        console.print(f"[dim]Не удалось скачать обложку: {e}[/dim]")
+            
+            if cover_data:
+                if verbose:
+                    console.print("[dim]Замена обложки...[/dim]")
+                self.replace_cover(temp_path, cover_data)
+            
+            if verbose:
+                console.print("[dim]Обновление метаданных...[/dim]")
+            self.update_metadata(temp_path, metadata, info)
+            
+            epub_path = Path(str(path) + ".epub")
+            if epub_path.exists():
+                epub_path.unlink()
+            temp_path.rename(epub_path)
+            
+            if verbose:
+                console.print("[green]Книга загружена!   ✓[/green]")
+            return True
+        finally:
+            if temp_path.exists():
+                try:
+                    temp_path.unlink()
+                except Exception:
+                    pass
 
     def _remove_missing_images_from_manifest(self, epub_path: Path):
-        """Удаляет из content.opf ссылки на отсутствующие в архиве изображения"""
         import shutil
         with zipfile.ZipFile(str(epub_path), 'r') as zf:
             real_files = set(zf.namelist())
-            # Найти OPF файл
             opf_name = None
             for name in real_files:
                 if name.endswith('.opf'):
@@ -136,13 +135,11 @@ class BooksDownloader:
                 if full_path not in real_files:
                     items_to_remove.append(item)
             if not items_to_remove:
-                return  # всё в порядке
+                return
 
-            # Удаляем элементы
             for item in items_to_remove:
                 manifest.remove(item)
 
-            # Сохраняем изменённый OPF во временный архив
             modified_opf = ET.tostring(root, encoding='utf-8', xml_declaration=True)
             tmp_fd, tmp_epub = tempfile.mkstemp(suffix='.epub')
             os.close(tmp_fd)
@@ -157,12 +154,10 @@ class BooksDownloader:
             shutil.move(tmp_epub, str(epub_path))
 
     def update_metadata(self, epub_path: Path, metadata: dict, book_info: dict = None):
-        """Обновление метаданных EPUB файла — создаём новую книгу с чистыми метаданными"""
         try:
             if not epub_path.exists():
                 return
 
-            # Предварительно исправляем content.opf, удаляя ссылки на отсутствующие файлы
             self._remove_missing_images_from_manifest(epub_path)
 
             original = epub.read_epub(str(epub_path))
@@ -230,7 +225,6 @@ class BooksDownloader:
             console.print(f"\n[red]Ошибка обновления метаданных:[/red] {e}")
 
     def replace_cover(self, epub_path: Path, cover_data: bytes):
-        """Замена или добавление обложки в EPUB файле"""
         import shutil
         try:
             if not epub_path.exists():
@@ -281,7 +275,6 @@ class BooksDownloader:
                 os.unlink(tmp_path)
 
     def _add_cover_manually(self, epub_path: Path, cover_data: bytes):
-        """Ручное добавление обложки в EPUB"""
         import shutil
         import xml.etree.ElementTree as ET
         

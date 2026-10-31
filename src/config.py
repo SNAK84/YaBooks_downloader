@@ -1,25 +1,14 @@
-# src/config.py
-"""Конфигурация и константы"""
 import random
 from pathlib import Path
 
 BASE_URL = "https://api.bookmate.yandex.net/api/v5"
 
 MYBOOKS_DIR = Path("MyBooks")
-# Папка создаётся явно при старте приложения (см. YaBooks_downloader.py),
-# а не здесь на уровне модуля — импорт config.py не должен иметь побочных
-# эффектов на файловой системе.
 
 MAX_CONCURRENT_DOWNLOADS = 3
 MAX_AUDIO_DOWNLOADS = 6
 
-# Число попыток скачивания одного ресурса (книги/аудиокниги/комикса)
-# при пакетной или одиночной загрузке. Некоторые книги отдают ошибку
-# "недоступна" нестабильно — при единичном скачивании по прямой ссылке
-# они скачиваются нормально, поэтому имеет смысл повторить попытку
-# несколько раз перед тем, как считать ресурс окончательно недоступным.
 DOWNLOAD_RETRY_ATTEMPTS = 3
-# Пауза между повторными попытками (в секундах)
 DOWNLOAD_RETRY_DELAY = 2
 
 TITLE_MAX_LENGTH = 60
@@ -44,14 +33,14 @@ HEADERS = {
 }
 
 URLS = {
-    "series_parts": f"{BASE_URL}/series/{{uuid}}/parts?per_page=500",
+    "series_parts": f"{BASE_URL}/series/{{uuid}}/parts?per_page=50",
     "books_info": f"{BASE_URL}/books/{{uuid}}",
     "audiobooks_info": f"{BASE_URL}/audiobooks/{{uuid}}",
     "comicbooks_info": f"{BASE_URL}/comicbooks/{{uuid}}",
     "book_content": f"{BASE_URL}/books/{{uuid}}/content/v4",
     "audiobook_playlist": f"{BASE_URL}/audiobooks/{{uuid}}/playlists.json",
     "comicbook_meta": f"{BASE_URL}/comicbooks/{{uuid}}/metadata.json",
-    "author_books": f"{BASE_URL}/authors/{{uuid}}/books?role=author&per_page=500",
-    "author_audiobooks": f"{BASE_URL}/authors/{{uuid}}/audiobooks?role=author&per_page=500",
-    "author_comicbooks": f"{BASE_URL}/authors/{{uuid}}/comicbooks?role=author&per_page=500",
+    "author_books": f"{BASE_URL}/authors/{{uuid}}/books?role=author&per_page=50",
+    "author_audiobooks": f"{BASE_URL}/authors/{{uuid}}/audiobooks?role=author&per_page=50",
+    "author_comicbooks": f"{BASE_URL}/authors/{{uuid}}/comicbooks?role=author&per_page=50",
 }
