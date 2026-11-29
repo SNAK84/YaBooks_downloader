@@ -27,6 +27,11 @@ class YandexBooksDownloader:
         self.bitrate_mode = "max_bit_rate"
         self.downloaded_edition_uuids: Dict[Path, str] = {}
 
+    @staticmethod
+    async def _restrict_auth_header(request: httpx.Request):
+        if request.url.scheme != "https" or request.url.host != httpx.URL(BASE_URL).host or request.url.port not in (None, 443):
+            request.headers.pop("auth-token", None)
+
     async def initialize(self, token: str):
         HEADERS["auth-token"] = token
         self.client = httpx.AsyncClient(
@@ -35,6 +40,7 @@ class YandexBooksDownloader:
             follow_redirects=True,
             http2=True,
             verify=True,
+            event_hooks={"request": [self._restrict_auth_header]},
             limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
         )
 
@@ -53,10 +59,7 @@ class YandexBooksDownloader:
         if response.status_code == 401:
             console.print("\n[yellow]Токен истёк, требуется повторная авторизация[/yellow]")
             from src.auth import get_auth_token
-            token_file = Path("token.txt")
-            if token_file.exists():
-                token_file.unlink()
-            new_token = await asyncio.to_thread(get_auth_token)
+            new_token = await asyncio.to_thread(get_auth_token, True)
             if new_token:
                 HEADERS["auth-token"] = new_token
                 self.client.headers["auth-token"] = new_token
