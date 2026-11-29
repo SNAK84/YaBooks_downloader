@@ -1,6 +1,7 @@
 import asyncio
 import re
 import shutil
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, List, Tuple
@@ -9,6 +10,7 @@ import aiofiles
 import httpx
 from rich.console import Console
 
+from src.audio_output import export_chapters, probe_audio
 from src.config import URLS
 from src.downloader import YandexBooksDownloader
 from src.utils import SystemExitException
@@ -19,6 +21,7 @@ console = Console()
 class AudiobooksDownloader:
     def __init__(self, downloader: YandexBooksDownloader):
         self.downloader = downloader
+        self.output_format = "m4a"
 
     def ask_bitrate(self) -> str:
         try:
@@ -117,6 +120,9 @@ class AudiobooksDownloader:
                     "duration": duration_info.get("seconds", 0),
                 })
         
+        if len(chapters_info) != len(tracks) or len({c['number'] for c in chapters_info}) != len(tracks):
+            console.print("[red]Неполный список глав или повтор номера; книга не сохранена[/red]")
+            return False
         if not chapters_info:
             if verbose:
                 console.print("\n[red]Не найдены ссылки для скачивания аудио[/red]")
@@ -137,7 +143,8 @@ class AudiobooksDownloader:
             title,
             series_name,
             series_position,
-            ext=".m4b",
+            ext=".m4b" if self.output_format == "m4b" else "",
+            directory=self.output_format != "m4b",
             resource_uuid=uuid,
             is_series_root=is_series_root,
         )
@@ -156,31 +163,34 @@ class AudiobooksDownloader:
             except Exception:
                 pass
         
-        temp_dir = path.parent / f"temp_{uuid}"
-        temp_dir.mkdir(parents=True, exist_ok=True)
+        temp_dir = Path(tempfile.mkdtemp(prefix=".audio-", dir=path.parent))
         
         if not verbose:
             console.print()
         console.print(f"   [cyan]Скачивание глав ({len(chapters_info)} шт.)...[/cyan]")
-        audio_files, successful_chapters = await self._download_chapters(chapters_info, temp_dir)
-        
-        if not audio_files:
-            console.print("\n   [red]Не удалось скачать ни одной главы[/red]")
+        try:
+            audio_files, successful_chapters = await self._download_chapters(chapters_info, temp_dir)
+            if len(audio_files) != len(chapters_info):
+                console.print("[red]Не все главы скачаны; книга не сохранена[/red]")
+                return False
+            for audio_file in audio_files:
+                await probe_audio(audio_file)
+            if self.output_format != "m4b":
+                await export_chapters(audio_files, successful_chapters, path, cover_data, metadata, self.output_format)
+                console.print(f"[green]Аудиокнига сохранена: {path} ({len(audio_files)} глав)[/green]")
+                return True
+            console.print("   [cyan]Объединение глав в M4B...[/cyan]")
+            success = await self.merge_chapters(audio_files, successful_chapters, m4b_path, cover_data, metadata)
+            if success and m4b_path.exists():
+                console.print(f"[green]Аудиокнига сохранена: {m4b_path}[/green]")
+                return True
+            console.print("[red]Не удалось создать M4B файл[/red]")
+            return False
+        except Exception as exc:
+            console.print(f"[red]Ошибка подготовки аудиокниги: {exc}[/red]")
+            return False
+        finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
-            return False
-        
-        console.print("   [cyan]Объединение глав в M4B...[/cyan]")
-        success = await self.merge_chapters(audio_files, successful_chapters, m4b_path, cover_data, metadata)
-        
-        shutil.rmtree(temp_dir, ignore_errors=True)
-        
-        if success and m4b_path.exists():
-            file_size = m4b_path.stat().st_size
-            console.print(f"[green]Аудиокнига загружена   ✓   ({file_size / 1024 / 1024:.1f} МБ)[/green]")
-            return True
-        else:
-            console.print("\n   [red]Не удалось создать M4B файл[/red]")
-            return False
 
     async def _download_chapters(self, chapters_info: List[dict], temp_dir: Path) -> Tuple[List[Path], List[dict]]:
         total = len(chapters_info)
@@ -238,8 +248,7 @@ class AudiobooksDownloader:
         cover_data: Optional[bytes], 
         metadata: dict
     ) -> bool:
-        temp_dir = output_path.parent / "merge_temp"
-        temp_dir.mkdir(parents=True, exist_ok=True)
+        temp_dir = Path(tempfile.mkdtemp(prefix=".merge-", dir=output_path.parent))
         
         filelist_path = temp_dir / "chapters_list.txt"
         chapters_metadata_path = temp_dir / "chapters_metadata.txt"
@@ -359,7 +368,7 @@ class AudiobooksDownloader:
             
             if process.returncode == 0 and temp_output.exists() and temp_output.stat().st_size > 0:
                 if output_path.exists():
-                    output_path.unlink()
+                    return False
                 temp_output.rename(output_path)
                 return True
             else:
