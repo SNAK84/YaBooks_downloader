@@ -2,7 +2,7 @@
 
 Форк [Rennats/YaBooks_downloader](https://github.com/Rennats/YaBooks_downloader) с дополнительными форматами аудиокниг, поддержкой запуска на Debian без графического окружения и улучшениями безопасности.
 
-> **Ветки:** `main` сохраняет исходную реализацию проекта. Доработанный вариант находится в ветке [chapter-formats](https://github.com/SNAK84/YaBooks_downloader/tree/chapter-formats). Все инструкции и новые параметры ниже относятся к этой ветке.
+**Версия 1.0.0:** доработки объединены в основную ветку `main`.
 
 Используйте программу только для материалов, которые вы вправе экспортировать и сохранять отдельно от сервиса.
 
@@ -52,7 +52,7 @@ sudo apt install -y git python3 python3-venv ffmpeg ca-certificates
 Перейдите в удобный каталог, например `/mnt/Source`, если он уже существует и доступен для записи:
 
 ```bash
-git clone --branch chapter-formats https://github.com/SNAK84/YaBooks_downloader.git
+git clone --branch main https://github.com/SNAK84/YaBooks_downloader.git
 cd YaBooks_downloader
 ```
 
@@ -91,7 +91,7 @@ Windows-инструкция основана на исходной докуме
 3. Выполните в PowerShell:
 
 ```powershell
-git clone --branch chapter-formats https://github.com/SNAK84/YaBooks_downloader.git
+git clone --branch main https://github.com/SNAK84/YaBooks_downloader.git
 cd YaBooks_downloader
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
@@ -135,7 +135,7 @@ MyBooks/
 
 ## Обновление
 
-Для уже установленной ветки `chapter-formats`:
+Для установленной версии из ветки `main`:
 
 ```bash
 git status --short
@@ -157,7 +157,7 @@ git config --global --add safe.directory /mnt/Source/YaBooks_downloader
 - Защита существующего каталога от перезаписи.
 - Обработка без обложки.
 
-Также проверены синтаксис Python и вывод справки без авторизации. Эти тесты не проверяют полный цикл работы с внешним сервисом, M4B и Windows. Возобновление прерванной загрузки не реализовано. Интеграция с BookOrbit отдельно не проверена.
+Также проверены синтаксис Python и вывод справки без авторизации. На Debian пользователь подтвердил создание аудиокниги из 27 отдельных глав M4A с обложками и успешный импорт в BookOrbit. MP3 проверен на синтетических файлах. Полный цикл обработки EPUB, CBZ, MP3 и M4B в обновлённой версии, а также запуск на Windows отдельно не проверены. Возобновление прерванной загрузки не реализовано.
 
 ## Благодарности
 
