@@ -34,7 +34,7 @@ class YandexBooksDownloader:
             timeout=httpx.Timeout(120.0),
             follow_redirects=True,
             http2=True,
-            verify=False,
+            verify=True,
             limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
         )
 
@@ -245,6 +245,7 @@ class YandexBooksDownloader:
         ext: str = "",
         resource_uuid: Optional[str] = None,
         is_series_root: bool = False,
+        directory: bool = False,
     ) -> Path:
         if not is_series_root:
             author_name = self.format_author_name(author_name)
@@ -259,7 +260,7 @@ class YandexBooksDownloader:
             base = MYBOOKS_DIR / root_folder
             base_filename = f"{series_position} - {title}" if (is_series_root and series_position) else title
 
-        if not ext:
+        if not ext and not directory:
             return base / base_filename
 
         edition = 1
@@ -269,7 +270,7 @@ class YandexBooksDownloader:
             final_file = Path(f"{candidate_base}{ext}")
 
             recorded_uuid = self.downloaded_edition_uuids.get(final_file)
-            if recorded_uuid == resource_uuid:
+            if recorded_uuid == resource_uuid and not final_file.exists():
                 return candidate_base
 
             if not final_file.exists() and recorded_uuid is None:
