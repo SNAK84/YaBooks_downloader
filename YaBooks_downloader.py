@@ -51,6 +51,7 @@ class YaBooksApp:
         self.audiobooks = AudiobooksDownloader(self.downloader)
         self.comics = ComicsDownloader(self.downloader)
         self.bitrate_set = False
+        self.format_set = False
         self.ffmpeg_available = self._check_ffmpeg_sync()
 
     @staticmethod
@@ -113,6 +114,17 @@ class YaBooksApp:
         if not self.ffmpeg_available:
             self._print_no_ffmpeg()
             return False
+        if not self.format_set:
+            console.print("\n[bold]Формат аудиокниги:[/bold]")
+            console.print("1. M4A — отдельные главы, исходное AAC (по умолчанию)")
+            console.print("2. MP3 — отдельные главы, 128 кбит/с")
+            console.print("3. M4B — единый файл")
+            console.print("0. Выход")
+            choice = Prompt.ask("Выберите формат", choices=["1", "2", "3", "0"], default="1")
+            if choice == "0":
+                return False
+            self.audiobooks.output_format = {"1": "m4a", "2": "mp3", "3": "m4b"}[choice]
+            self.format_set = True
         if not self.bitrate_set:
             try:
                 self.downloader.bitrate_mode = self.audiobooks.ask_bitrate()
@@ -472,8 +484,14 @@ class YaBooksApp:
             elif arg == "--min_bitrate":
                 self.downloader.bitrate_mode = "min_bit_rate"
                 self.bitrate_set = True
+            elif arg in ("--m4a", "--mp3", "--m4b"):
+                self.audiobooks.output_format = arg[2:]
+                self.format_set = True
             elif not arg.startswith("--"):
                 url_arg = arg
+            else:
+                console.print(f"[red]Неизвестный параметр: {arg}[/red]")
+                return
 
         if url:
             value = url
@@ -484,6 +502,7 @@ class YaBooksApp:
             console.print("[bold]Параметры:[/bold]")
             console.print("  --max_bitrate    Загрузка аудиокниг в максимальном качестве")
             console.print("  --min_bitrate    Загрузка аудиокниг в минимальном качестве")
+            console.print("  --m4a / --mp3 / --m4b    Формат аудиокниги")
             console.print("\n[bold]Ссылка может быть на:[/bold]")
             console.print("  книгу        https://books.yandex.ru/books/UUID")
             if self.ffmpeg_available:
@@ -531,6 +550,9 @@ class YaBooksApp:
 
 
 async def main():
+    if any(arg in ("--help", "-h") for arg in sys.argv[1:]):
+        print("Использование: python YaBooks_downloader.py [--m4a|--mp3|--m4b] [--max_bitrate|--min_bitrate] [UUID или ссылка]")
+        return
     app = YaBooksApp()
     await app.initialize()
     try:
