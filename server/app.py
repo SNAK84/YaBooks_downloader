@@ -15,7 +15,7 @@ from pydantic import field_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.4.2"
+VERSION = "2.0.0-alpha.4.3"
 SCHEMA_VERSION = 4
 
 
@@ -83,7 +83,7 @@ def page(body):
     return HTMLResponse("""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>YaBooks Downloader</title>
 <style>:root{color-scheme:light dark;font-family:system-ui}body{max-width:720px;margin:48px auto;padding:0 20px}section{border:1px solid #8886;border-radius:12px;padding:24px}label{display:block;margin:12px 0 4px}input,button{font:inherit;padding:9px;border-radius:6px;border:1px solid #888}button{cursor:pointer;margin-top:12px}small{opacity:.7}</style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.4.2 · ENGINE-001</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.4.3 · ENGINE-001</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:

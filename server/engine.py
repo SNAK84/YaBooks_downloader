@@ -10,7 +10,7 @@ import threading
 import time
 import zipfile
 from pathlib import PurePosixPath
-from urllib.parse import urlsplit, parse_qsl
+from urllib.parse import urlsplit, parse_qsl, urljoin
 from server import queue
 
 LOG = logging.getLogger(__name__)
@@ -20,6 +20,8 @@ FORMATS = ("epub", "cbz")
 CONNECT_TIMEOUT = 10
 RESPONSE_TIMEOUT = 60
 READ_TIMEOUT = 60
+MAX_REDIRECTS = 5
+REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 
 
 class ProviderError(Exception):
@@ -87,13 +89,31 @@ class PinnedHTTPS(http.client.HTTPSConnection):
 
 
 def fetch(url, target, hosts, check):
+    deadline = time.monotonic() + 180
+    seen = set()
+    for hop in range(MAX_REDIRECTS + 1):
+        check()
+        if url in seen:
+            raise ProviderError("redirect_loop")
+        seen.add(url)
+        result = fetch_one(url, target, hosts, check, deadline)
+        if isinstance(result, int):
+            return result
+        if hop == MAX_REDIRECTS:
+            raise ProviderError("redirect_limit")
+        url = result
+    raise ProviderError("redirect_limit")
+
+
+def fetch_one(url, target, hosts, check, deadline):
     u = check_reference(url, hosts)
     conn = PinnedHTTPS(u.hostname, timeout=CONNECT_TIMEOUT)
     total = 0
-    deadline = time.monotonic() + 180
     stage = "connect"
     try:
         check()
+        if time.monotonic() >= deadline:
+            raise ProviderError("timeout")
         conn.request("GET",(u.path or "/")+("?" + u.query if u.query else ""),headers={"Accept-Encoding":"identity","User-Agent":"YaBooks-Direct/1"})
         stage = "response"
         if conn.sock is not None:
@@ -104,6 +124,16 @@ def fetch(url, target, hosts, check):
             # The response may own the socket if the server closes the connection.
             if conn.sock is not None:
                 conn.sock.settimeout(READ_TIMEOUT)
+            if response.status in REDIRECT_CODES:
+                location = response.getheader("Location")
+                if not location or len(location) > 2048 or any(ord(c)<=32 or ord(c)==127 for c in location) or chr(92) in location:
+                    raise ProviderError("redirect_invalid")
+                try:
+                    next_url = urljoin(url, location)
+                    check_reference(next_url, hosts)
+                except (ValueError, ProviderError):
+                    raise ProviderError("redirect_not_allowed") from None
+                return next_url
             if response.status != 200:
                 raise ProviderError("http_status_"+str(response.status))
             if response.getheader("Content-Encoding","identity").lower() != "identity":

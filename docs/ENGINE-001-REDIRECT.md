@@ -1,0 +1,2 @@
+# ENGINE-001 hotfix 2.0.0-alpha.4.3
+Follow HTTP 301/302/303/307/308 with at most five redirects, including relative Location URLs. Every hop is checked against the configured HTTPS host allowlist, existing query restrictions and public-address/TLS rules. No credentials, private addresses, HTTP downgrade, or arbitrary queries. Detect repeated URLs and missing/invalid Location. Keep the shared transfer deadline (checked between operations, not a hard deadline). No schema change. Tests mock redirect chains; actual remote responses are not verified. Use only authorized files.

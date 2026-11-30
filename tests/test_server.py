@@ -230,3 +230,57 @@ class ServerTests(unittest.TestCase):
                 response.read1.side_effect=TimeoutError()
                 with self.assertRaisesRegex(engine.ProviderError,"^read_timeout$"):
                     engine.fetch(url,target,{"example.org"},lambda:None)
+
+
+    def test_direct_redirect_chain_and_rejections(self):
+        from server import engine
+        from unittest.mock import patch, MagicMock
+        hosts={"example.org","files.example.org"}
+        start="https://example.org/book"
+        query="?out=epub&md5="+"a"*32
+
+        def mock_conn(status, location=None):
+            conn=MagicMock()
+            response=conn.getresponse.return_value.__enter__.return_value
+            response.status=status
+            response.getheader.side_effect=lambda key,default=None: {"Location":location,"Content-Length":"3"}.get(key,default)
+            response.read1.side_effect=[b"abc",b""]
+            return conn
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target=Path(tmp)/"sample"
+            first=mock_conn(302,"/convert"+query)
+            second=mock_conn(307,"https://files.example.org/file.epub")
+            last=mock_conn(200)
+            with patch.object(engine,"PinnedHTTPS",side_effect=[first,second,last]) as factory:
+                self.assertEqual(engine.fetch(start,target,hosts,lambda:None),3)
+                self.assertEqual(target.read_bytes(),b"abc")
+                self.assertEqual(second.request.call_args.args[:2],("GET","/convert"+query))
+                self.assertEqual([c.args[0] for c in factory.call_args_list],["example.org","example.org","files.example.org"])
+                for conn in (first,second,last):
+                    conn.close.assert_called_once()
+
+            for location,expected in (
+                ("http://example.org/file","redirect_not_allowed"),
+                ("https://evil.example/file","redirect_not_allowed"),
+                ("https://example.org/file?token=secret","redirect_not_allowed"),
+                ("https://example.org:8080/file","redirect_not_allowed"),
+                ("https://user:pass@example.org/file","redirect_not_allowed"),
+                ("https://127.0.0.1/file","redirect_not_allowed"),
+                (None,"redirect_invalid"),
+                ("/bad\\path","redirect_invalid"),
+                ("/book","redirect_loop"),
+            ):
+                conn=mock_conn(302,location)
+                with patch.object(engine,"PinnedHTTPS",return_value=conn) as factory:
+                    with self.assertRaisesRegex(engine.ProviderError,"^"+expected+"$"):
+                        engine.fetch(start,Path(tmp)/"blocked",hosts,lambda:None)
+                    factory.assert_called_once()
+                    conn.close.assert_called_once()
+                    self.assertFalse((Path(tmp)/"blocked").exists())
+
+            chain=[mock_conn(301,"/hop"+str(i)) for i in range(engine.MAX_REDIRECTS+1)]
+            with patch.object(engine,"PinnedHTTPS",side_effect=chain) as factory:
+                with self.assertRaisesRegex(engine.ProviderError,"^redirect_limit$"):
+                    engine.fetch(start,Path(tmp)/"limit",hosts,lambda:None)
+                self.assertEqual(factory.call_count,engine.MAX_REDIRECTS+1)
