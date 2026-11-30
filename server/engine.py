@@ -9,6 +9,10 @@ import ssl
 import threading
 import time
 import zipfile
+import copy
+import shutil
+import tempfile
+from pathlib import Path
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit, parse_qsl, urljoin
 from server import queue, metadata, yandex
@@ -175,7 +179,8 @@ def fetch_one(url, target, hosts, check, deadline):
     return total
 
 
-def validate(path, fmt, check):
+def validate(path, fmt, check, *, repair_mimetype=False):
+    repair = False
     try:
         with zipfile.ZipFile(path) as z:
             entries = z.infolist()
@@ -191,12 +196,46 @@ def validate(path, fmt, check):
                     raise ProviderError("unsafe_archive")
                 names.add(i.filename)
             if fmt == "epub":
-                if ("mimetype" not in names or "META-INF/container.xml" not in names
-                        or z.getinfo("mimetype").file_size != 20
-                        or z.read("mimetype") != b"application/epub+zip"):
-                    raise ProviderError("invalid_epub")
                 if "META-INF/encryption.xml" in names:
                     raise ProviderError("encrypted_epub_unsupported")
+                if "META-INF/container.xml" not in names:
+                    raise ProviderError("epub_missing_container")
+                if "mimetype" not in names:
+                    if not repair_mimetype:
+                        raise ProviderError("epub_missing_mimetype")
+                    repair = True
+                else:
+                    entry=z.getinfo("mimetype")
+                    if entry.file_size>128:
+                        raise ProviderError("epub_wrong_mimetype")
+                    mime=z.read(entry)
+                    if mime!=b"application/epub+zip":
+                        if not repair_mimetype or mime.strip(b" \t\r\n")!=b"application/epub+zip":
+                            raise ProviderError("epub_wrong_mimetype")
+                        repair = True
+                if repair:
+                    # Only repair an existing conventional, unprotected EPUB package.
+                    if any(n.lower() in ("meta-inf/rights.xml","meta-inf/license.lcpl") for n in names):
+                        raise ProviderError("encrypted_epub_unsupported")
+                    try:
+                        container=metadata.xml(z,"META-INF/container.xml")
+                        if container.tag!=metadata.CONTAINER+"container":
+                            raise ValueError()
+                        rootfile=container.find(".//"+metadata.CONTAINER+"rootfile")
+                        if rootfile is None or rootfile.get("media-type")!="application/oebps-package+xml":
+                            raise ValueError()
+                        package=metadata.xml(z,rootfile.get("full-path",""))
+                        if package.tag!=metadata.OPF+"package" or package.find(metadata.OPF+"metadata") is None:
+                            raise ValueError()
+                        manifest=package.find(metadata.OPF+"manifest")
+                        spine=package.find(metadata.OPF+"spine")
+                        if manifest is None or spine is None or not manifest.findall(metadata.OPF+"item") or not spine.findall(metadata.OPF+"itemref"):
+                            raise ValueError()
+                        ids={i.get("id") for i in manifest.findall(metadata.OPF+"item") if i.get("id") and i.get("href")}
+                        if any(i.get("idref") not in ids for i in spine.findall(metadata.OPF+"itemref")):
+                            raise ValueError()
+                    except Exception:
+                        raise ProviderError("epub_invalid_package") from None
             elif fmt == "cbz" and not any(n.lower().endswith((".jpg",".jpeg",".png",".webp",".gif")) for n in names):
                 raise ProviderError("invalid_cbz")
             for i in entries:
@@ -207,6 +246,35 @@ def validate(path, fmt, check):
                             check()
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError, OSError):
         raise ProviderError("invalid_archive") from None
+    return repair
+
+
+def normalize_epub(path, check):
+    """Fix only the MIME marker of a verified standard, unprotected EPUB."""
+    if not validate(path,"epub",check,repair_mimetype=True):
+        return False
+    temp=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=Path(path).parent,prefix=".mime-",delete=False) as f:
+            temp=Path(f.name)
+        with zipfile.ZipFile(path) as src, zipfile.ZipFile(temp,"w") as dst:
+            dst.writestr("mimetype",b"application/epub+zip",compress_type=zipfile.ZIP_STORED)
+            for info in src.infolist():
+                check()
+                if info.filename=="mimetype":
+                    continue
+                with src.open(info) as inp, dst.open(copy.copy(info),"w") as out:
+                    shutil.copyfileobj(inp,out,65536)
+        if temp.stat().st_size>MAX_BYTES:
+            raise ProviderError("file_too_large")
+        validate(temp,"epub",check)
+        os.replace(temp,path)
+        return True
+    except (OSError,zipfile.BadZipFile,RuntimeError,NotImplementedError):
+        raise ProviderError("invalid_archive") from None
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 class Worker:
@@ -272,7 +340,7 @@ class Worker:
         except Interrupted:
             queue.finish(self.db,jid,"queued")
         except (ProviderError,yandex.AdapterError) as exc:
-            LOG.info("Job %s rejected: %s",jid,str(exc))
+            LOG.warning("Job %s rejected: %s",jid,str(exc))
             queue.finish(self.db,jid,"failed",error=str(exc))
         except Exception:
             LOG.exception("Direct job failed")

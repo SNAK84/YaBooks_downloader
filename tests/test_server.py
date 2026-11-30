@@ -734,7 +734,7 @@ class ServerTests(unittest.TestCase):
                 z.writestr("mimetype","application/epub+zip")
                 z.writestr("META-INF/container.xml","<container/>")
                 z.writestr("META-INF/encryption.xml","<encryption/>")
-            for file,code in [(malformed,"invalid_archive"),(missing,"invalid_epub"),(protected,"encrypted_epub_unsupported")]:
+            for file,code in [(malformed,"invalid_archive"),(missing,"epub_missing_container"),(protected,"encrypted_epub_unsupported")]:
                 with self.assertRaisesRegex(engine.ProviderError,code):
                     engine.validate(file,"epub",lambda:None)
                 rc=yandex.VALIDATION_EXIT[code]
@@ -754,3 +754,42 @@ class ServerTests(unittest.TestCase):
                     self.assertTrue(engine.Worker(db,set()).run_once())
                 self.assertEqual(queue.get(db,job["id"])["error"],"encrypted_epub_unsupported")
                 self.assertFalse((root/"results"/(job["id"]+".epub")).exists())
+
+
+    def test_yandex_epub_mimetype_normalization(self):
+        import zipfile
+        from server import engine
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            container='<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'
+            package='<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="chapter"/></spine></package>'
+            files={"META-INF/container.xml":container,"book.opf":package,"chapter.xhtml":"<html>Test</html>"}
+            for index,mime in enumerate((None,"application/epub+zip\n")):
+                path=root/f"repair-{index}.epub"
+                with zipfile.ZipFile(path,"w") as z:
+                    for name,data in files.items():
+                        z.writestr(name,data)
+                    if mime is not None:
+                        z.writestr("mimetype",mime)
+                self.assertTrue(engine.normalize_epub(path,lambda:None))
+                with zipfile.ZipFile(path) as z:
+                    self.assertEqual(z.namelist()[0],"mimetype")
+                    self.assertEqual(z.getinfo("mimetype").compress_type,zipfile.ZIP_STORED)
+                    self.assertEqual(z.read("mimetype"),b"application/epub+zip")
+                    for name,data in files.items():
+                        self.assertEqual(z.read(name),data.encode())
+                self.assertFalse(engine.normalize_epub(path,lambda:None))
+            for index,(extra,code) in enumerate((
+                ({"mimetype":"application/zip"},"epub_wrong_mimetype"),
+                ({"META-INF/encryption.xml":"<encryption/>"},"encrypted_epub_unsupported"),
+                ({"META-INF/rights.xml":"<rights/>"},"encrypted_epub_unsupported"),
+                ({"book.opf":"<not-package/>"},"epub_invalid_package"),
+            )):
+                path=root/f"reject-{index}.epub"
+                with zipfile.ZipFile(path,"w") as z:
+                    for name,data in {**files,**extra}.items():
+                        z.writestr(name,data)
+                original=path.read_bytes()
+                with self.assertRaisesRegex(engine.ProviderError,code):
+                    engine.normalize_epub(path,lambda:None)
+                self.assertEqual(path.read_bytes(),original)

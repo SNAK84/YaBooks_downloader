@@ -26,6 +26,7 @@ EXIT_ERRORS = {
     8:"invalid_epub",9:"encrypted_epub_unsupported",10:"unsafe_archive",
     11:"archive_limit",12:"yandex_empty_file",13:"file_too_large",
     14:"encrypted_archive_unsupported",15:"yandex_rate_limit",
+    16:"epub_missing_container",17:"epub_missing_mimetype",18:"epub_wrong_mimetype",19:"epub_invalid_package",
 }
 VALIDATION_EXIT = {value:code for code,value in EXIT_ERRORS.items()}
 TOKEN_LOCK = threading.RLock()
@@ -233,7 +234,7 @@ async def export_epub(url, target):
         book=info.get("book",info)
         if not isinstance(book,dict) or book.get("can_be_read") is not True:
             return 3
-        # Preserve the original file; do not rewrite metadata or remove encryption.
+        # Preserve content; only standard MIME packaging may be repaired, never encryption.
         async with client.client.stream("GET",URLS["book_content"].format(uuid=uid),follow_redirects=False) as response:
             if 300<=response.status_code<400:
                 return 6
@@ -249,7 +250,7 @@ async def export_epub(url, target):
                 os.fsync(f.fileno())
         if not total:
             return 12
-        engine.validate(target,"epub",lambda:None)
+        engine.normalize_epub(target,lambda:None)
         return 0
     except httpx.HTTPStatusError as exc:
         if 300<=exc.response.status_code<400:

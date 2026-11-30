@@ -1,0 +1,3 @@
+# alpha.12.2 — EPUB packaging
+
+Distinguish missing container.xml, absent/wrong mimetype and invalid OPF package. For authorized, conventional EPUB files only, repair an absent MIME marker or standard MIME value with surrounding ASCII whitespace. Require existing standard container/OPF metadata, manifest and spine, reject encryption and rights/license markers; preserve all other entries byte for byte and revalidate before publication. Never reconstruct missing package data, change reading restrictions or remove encryption. Direct provider remains strict. Failed jobs log a warning with job ID and fixed error code. Actual upstream file was not available; this is a bounded compatibility change based on the previously observed generic structural error.
