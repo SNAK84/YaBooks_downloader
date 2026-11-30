@@ -666,6 +666,11 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
         chapters=[]
         total=0
         count=len(validated)
+        if cache:
+            try:
+                cache.record_total(count)
+            except (OSError,ValueError):
+                return VALIDATION_EXIT["audio_cache_unavailable"]
         cached={}
         token=client.client.headers.get("auth-token")
         if cache:

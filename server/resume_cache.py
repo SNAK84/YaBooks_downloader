@@ -127,9 +127,90 @@ def digest(path):
         return st.st_size,result.hexdigest()
 
 
+def read_record(path):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise OSError("Not a regular record")
+        raw=f.read(4097)
+    if len(raw)>4096:
+        raise ValueError("Oversized record")
+    value=json.loads(raw)
+    if not isinstance(value,dict):
+        raise ValueError("Invalid record")
+    return value
+
+
+def saved_progress(part):
+    """Read display-only cache statistics; never trust them for reuse.
+
+    Do not hash large audio files during dashboard polling. Full identity
+    and SHA-256 verification still takes place on actual resume.
+    """
+    try:
+        root=private_dir(cache_path(part))
+        chapters=private_dir(root/"chapters")
+    except (OSError,ValueError):
+        return None
+    count=None
+    try:
+        value=read_record(chapters/"listing").get("chapters_total")
+        if type(value) is int and 1<=value<=10000:
+            count=value
+    except (OSError,ValueError,TypeError):
+        pass
+    done=0
+    size=0
+    for marker in chapters.glob("*.json"):
+        if not re.fullmatch(r"[1-9][0-9]{0,4}",marker.stem):
+            continue
+        n=int(marker.stem)
+        if n>10000 or (count is not None and n>count):
+            continue
+        try:
+            meta=read_record(marker)
+            expected=meta.get("size")
+            if (type(expected) is not int or expected<=0
+                    or not isinstance(meta.get("identity"),str)
+                    or not re.fullmatch(r"[0-9a-f]{64}",meta["identity"])
+                    or not isinstance(meta.get("sha256"),str)
+                    or not re.fullmatch(r"[0-9a-f]{64}",meta["sha256"])):
+                continue
+            candidates=[]
+            for ext in (".m4a",".mp3"):
+                try:
+                    st=(chapters/(marker.stem+ext)).lstat()
+                    if stat.S_ISREG(st.st_mode) and st.st_size==expected:
+                        candidates.append(st.st_size)
+                except OSError:
+                    pass
+            if len(candidates)==1:
+                done+=1
+                size+=candidates[0]
+        except (OSError,ValueError,TypeError):
+            continue
+    result={"stage":"downloading","chapters_done":done,"bytes_done":size,"saved_only":True}
+    if count is not None:
+        result["chapters_total"]=count
+    return result
+
+
 class Cache:
     def __init__(self,root):
         self.root=private_dir(Path(root))
+
+    def record_total(self,count):
+        if type(count) is not int or not 1<=count<=10000:
+            raise ValueError("Invalid chapter count")
+        # No URL, token or title; survives attempt cleanup and Docker restart.
+        target=self.root/"listing"
+        temp=self.root/"listing.tmp"
+        temp.unlink(missing_ok=True)
+        with temp.open("x",encoding="utf-8") as f:
+            json.dump({"chapters_total":count},f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp,target)
 
     def paths(self,n,ext):
         if type(n) is not int or not 1<=n<=10000 or not re.fullmatch(r"\.[a-z0-9]{1,8}",ext):

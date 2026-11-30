@@ -1693,6 +1693,7 @@ class ServerTests(unittest.TestCase):
                 return asyncio.run(yandex.export_audio(client,{"audiobook":{"can_be_read":True}},{"title":"Test"},url,target,"m4a",prepare_audio))
             with patch.dict("os.environ",{resume_cache.ENV:str(cache)}),patch.object(yandex,"fetch_audio_file",side_effect=fetch),patch.object(prepare_audio,"render") as render:
                 self.assertEqual(run(),4)
+                self.assertEqual(resume_cache.read_record(cache/"listing")["chapters_total"],2)
                 self.assertTrue((cache/"1.json").is_file())
                 self.assertFalse((cache/"2.json").exists())
                 fail=False
@@ -1707,6 +1708,41 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(len(calls),4)
                 self.assertIn("/1.m4a",calls[-1])
                 self.assertNotIn("synthetic",(cache/"1.json").read_text())
+
+    def test_paused_progress_from_persistent_cache(self):
+        from server import queue,storage,resume_cache,progress
+        from server.app import initialize
+        from server.dashboard import DASHBOARD
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Path(tmp)/"yabooks.sqlite3"
+            initialize(db)
+            (Path(tmp)/"results").mkdir()
+            j=queue.create(db,"https://books.yandex.ru/audiobooks/sample123","Test","m4a","yandex")
+            claimed=queue.claim(db,("yandex",))
+            part=storage.work_file(db,claimed)
+            root,attempt=resume_cache.prepare(part)
+            cache=resume_cache.Cache(root/"chapters")
+            temp=cache.begin(1,".m4a")
+            temp.write_bytes(b"first")
+            cache.commit(1,".m4a","a"*64,temp,5)
+            partial=cache.begin(2,".m4a")
+            partial.write_bytes(b"partial")
+            queue.transition(db,j["id"],"pause")
+            view=progress.attach(db,queue.get(db,j["id"]))["progress"]
+            self.assertEqual(view["chapters_done"],1)
+            self.assertNotIn("chapters_total",view)
+            cache.record_total(3)
+            initialize(db)
+            queue.recover(db)
+            view=progress.attach(db,queue.get(db,j["id"]))["progress"]
+            self.assertEqual(view,{"stage":"downloading","chapters_done":1,"chapters_total":3,"bytes_done":5,"saved_only":True})
+            self.assertTrue(partial.exists())
+            (cache.root/"1.m4a").write_bytes(b"bad")
+            self.assertEqual(progress.attach(db,queue.get(db,j["id"]))["progress"]["chapters_done"],0)
+            queue.transition(db,j["id"],"restart")
+            self.assertNotIn("progress",progress.attach(db,queue.get(db,j["id"])))
+        self.assertIn("j.progress?.saved_only===true",DASHBOARD)
+        self.assertIn("Сохранённый прогресс",DASHBOARD)
 
     def test_restart_action_visible_in_main_job_actions(self):
         from server.dashboard import DASHBOARD

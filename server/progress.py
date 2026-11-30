@@ -1,4 +1,4 @@
-"""Transient job progress; no database changes or sensitive source URLs."""
+"""Live job progress and display-only saved audio cache statistics."""
 import json
 import os
 import threading
@@ -82,6 +82,16 @@ def fraction(data):
 
 
 def attach(db_path,job):
+    if job["status"] in ("paused","failed","queued"):
+        from server import storage, resume_cache
+        if resume_cache.eligible(job) and job.get("work_dir") and not job.get("restart_pending"):
+            try:
+                path=storage.work_file(db_path,job)
+                saved=resume_cache.saved_progress(path)
+                if saved is not None:
+                    job["progress"]=saved
+            except (OSError,ValueError,storage.StorageError):
+                pass
     if job["status"]=="running":
         from server import storage
         try:
