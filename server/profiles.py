@@ -66,11 +66,14 @@ class AudioProfile(BaseModel):
 
 class AudioSettings(BaseModel):
     items: list[AudioProfile] = Field(max_length=30)
+    default_id: str | None = Field(default=None,max_length=40)
 
     @model_validator(mode="after")
     def unique(self):
         if len({p.id for p in self.items})!=len(self.items) or len({p.name.casefold() for p in self.items})!=len(self.items):
             raise ValueError("Duplicate audio profile")
+        if self.default_id is not None and self.default_id not in {p.id for p in self.items}:
+            raise ValueError("Unknown default audio profile")
         return self
 
 
@@ -81,7 +84,7 @@ def load_audio(path):
         return AudioSettings.model_validate_json(row[0])
     return AudioSettings(items=[AudioProfile(id="original",name="M4A — исходное качество"),
                                 AudioProfile(id="mp3-vbr",name="MP3 — сбалансированный VBR",format="mp3",audio_vbr="balanced"),
-                                AudioProfile(id="compact",name="M4A — компактный VBR",audio_vbr="compact")])
+                                AudioProfile(id="compact",name="M4A — компактный VBR",audio_vbr="compact")], default_id="original")
 
 
 def save_audio(path,settings):

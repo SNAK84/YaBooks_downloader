@@ -1289,3 +1289,35 @@ class ServerTests(unittest.TestCase):
         self.assertLess(html.index('id="directadd"'),html.index('id="tab-downloads"'))
         self.assertGreater(html.index('id="yandexconnection"'),html.index('id="tab-settings"'))
         self.assertIn('id="jobempty"',html)
+
+
+    def test_audio_profile_default_and_legacy_settings(self):
+        from server import profiles
+        from pydantic import ValidationError
+        from server.app import initialize
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Path(tmp)/"yabooks.sqlite3"
+            initialize(db)
+            fresh=profiles.load_audio(db)
+            self.assertEqual(fresh.default_id,"original")
+            legacy={"items":[{"id":"my","name":"My profile","format":"mp3","audio_vbr":"high"}]}
+            import json
+            with sqlite3.connect(db) as conn:
+                conn.execute("INSERT OR REPLACE INTO metadata VALUES (?,?)",("audio_profiles",json.dumps(legacy)))
+            restored=profiles.load_audio(db)
+            self.assertIsNone(restored.default_id)
+            self.assertEqual(restored.items[0].audio_vbr,"high")
+            with self.assertRaises(ValidationError):
+                profiles.AudioSettings.model_validate({**legacy,"default_id":"missing"})
+            settings=profiles.AudioSettings.model_validate({**legacy,"default_id":"my"})
+            profiles.save_audio(db,settings)
+            self.assertEqual(profiles.load_audio(db).default_id,"my")
+            self.assertEqual(profiles.load_audio(db).items[0].format,"mp3")
+
+    def test_audio_profile_settings_ui_location(self):
+        from server.dashboard import DASHBOARD
+        html=DASHBOARD.split("<script>")[0]
+        self.assertLess(html.index('id="audiopreset"'),html.index('id="tab-settings"'))
+        self.assertGreater(html.index('id="audioprofilelist"'),html.index('id="tab-settings"'))
+        self.assertGreater(html.index('id="defaultaudioprofile"'),html.index('id="tab-settings"'))
+        self.assertNotIn('id="saveaudiopreset"',html)

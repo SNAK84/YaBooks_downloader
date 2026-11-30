@@ -50,13 +50,13 @@ jobs:
       - name: Export tested image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
         run: |
-          docker tag yabooks-ci ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.18.2
-          docker save ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.18.2 | gzip -1 > yabooks-alpha18-2-amd64.tar.gz
+          docker tag yabooks-ci ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.18.3
+          docker save ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.18.3 | gzip -1 > yabooks-alpha18-3-amd64.tar.gz
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
         with:
-          name: yabooks-alpha18-2-amd64
-          path: yabooks-alpha18-2-amd64.tar.gz
+          name: yabooks-alpha18-3-amd64
+          path: yabooks-alpha18-3-amd64.tar.gz
           retention-days: 14
       - name: Publish tested image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
@@ -64,5 +64,5 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.18.2
+          docker push ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.18.3
           docker logout ghcr.io
