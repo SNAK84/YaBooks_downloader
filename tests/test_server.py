@@ -28,7 +28,7 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(db.execute("SELECT digest FROM sessions").fetchone()[0], digest(token))
                     self.assertNotIn(PASSWORD, str(db.execute("SELECT * FROM admin").fetchone()))
                 self.assertTrue(client.get("/api/v1/info").json()["features"]["authentication"])
-                self.assertIn("Панель управления", client.get("/").text)
+                self.assertIn('id="pagetitle">Добавить книги', client.get("/").text)
                 self.assertEqual(client.post("/api/v1/auth/logout", data={}).status_code, 415)
                 self.assertEqual(client.post("/api/v1/auth/logout", json={}, headers={"sec-fetch-site":"cross-site"}).status_code, 403)
                 self.assertEqual(client.post("/api/v1/auth/logout", json={}).status_code, 200)
