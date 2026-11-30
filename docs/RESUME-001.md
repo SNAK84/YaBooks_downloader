@@ -1,0 +1,2 @@
+# alpha.20 — RESUME-001 / PROGRESS-002
+Persist verified complete authorized audio chapters, no partial HTTP ranges, no raw signed URLs or credentials in cache. Recheck access and identity every attempt, keep source chapters on processing failure, repeat conversion. Pause/cancel active jobs, explicit restart, cleanup on success/cancel/delete and startup. Preserve work/result paths on audio retries. Monotonic active-time accounting with SQLite checkpoints; stage ETA from measured progress, not an end-to-end forecast. Schema 11. Browser and NAS acceptance pending.

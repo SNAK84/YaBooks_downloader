@@ -6,9 +6,15 @@ import time
 from pathlib import Path
 
 STAGES=frozenset(("starting","metadata","chapters","downloading","cover","processing","packaging","validating"))
-FIELDS=("chapters_done","chapters_total","chapter","bytes_done","file_bytes","file_total","rate")
+FIELDS=("chapters_done","chapters_total","chapter","bytes_done","file_bytes","file_total","rate","reused_chapters","network_done","network_total")
 LOCK=threading.Lock()
 ACTIVE={}
+CLOCKS={}
+
+
+def is_active(path):
+    with LOCK:
+        return str(path) in ACTIVE
 
 
 def clean(data):
@@ -31,6 +37,7 @@ def clean(data):
 def begin(path):
     with LOCK:
         ACTIVE[str(path)]={"stage":"starting"}
+        CLOCKS[str(path)]={"started":time.monotonic(),"stage":"starting","base":0.0}
 
 
 def update(path,data):
@@ -41,12 +48,37 @@ def update(path,data):
                 old=ACTIVE[str(path)]
                 if old.get("title") and not data.get("title"):
                     data["title"]=old["title"]
+                clock=CLOCKS[str(path)]
+                if clock["stage"]!=data["stage"]:
+                    CLOCKS[str(path)]={"started":time.monotonic(),"stage":data["stage"],"base":fraction(data)}
                 ACTIVE[str(path)]=data
 
 
 def end(path):
     with LOCK:
         ACTIVE.pop(str(path),None)
+        CLOCKS.pop(str(path),None)
+
+
+def fraction(data):
+    stage=data["stage"]
+    if stage=="downloading":
+        if "network_total" in data:
+            total=data["network_total"]
+            done=data.get("network_done",0)
+        else:
+            total=data.get("chapters_total",0)
+            done=data.get("chapters_done",0)
+        if total:
+            sub=0
+            if data.get("file_total"):
+                sub=min(1,data.get("file_bytes",0)/data["file_total"])
+            return min(1,(done+sub)/total)
+        if data.get("file_total"):
+            return min(1,data.get("file_bytes",0)/data["file_total"])
+    if stage=="processing" and data.get("chapters_total"):
+        return min(1,data.get("chapters_done",0)/data["chapters_total"])
+    return 0.0
 
 
 def attach(db_path,job):
@@ -58,7 +90,20 @@ def attach(db_path,job):
             job["progress"]={"stage":"starting"}
             return job
         with LOCK:
-            job["progress"]=dict(ACTIVE.get(str(path),{"stage":"starting"}))
+            data=dict(ACTIVE.get(str(path),{"stage":"starting"}))
+            clock=CLOCKS.get(str(path))
+            if clock:
+                elapsed=max(0,time.monotonic()-clock["started"])
+                data["stage_elapsed_seconds"]=int(elapsed)
+                done=fraction(data)
+                delta=done-clock["base"]
+                if data["stage"] in ("downloading","processing") and elapsed>=3 and delta>=.005 and done<1:
+                    eta=elapsed*(1-done)/delta
+                    if 0<=eta<=7*86400:
+                        data["stage_eta_seconds"]=int(eta+.5)
+                elif done>=1:
+                    data["stage_eta_seconds"]=0
+            job["progress"]=data
     return job
 
 

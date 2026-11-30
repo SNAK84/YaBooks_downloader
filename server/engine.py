@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit, parse_qsl, urljoin
-from server import queue, metadata, yandex, prepare_audio, progress, audio_assets, audio_limits, storage
+from server import queue, metadata, yandex, prepare_audio, progress, audio_assets, audio_limits, storage, resume_cache
 
 LOG = logging.getLogger(__name__)
 MAX_BYTES = 100 * 1024 * 1024
@@ -320,9 +320,23 @@ class Worker:
         jid = job["id"]
         part=None
         final=None
+        last_tick=time.monotonic()
+
+        def tick(force=False):
+            nonlocal last_tick
+            now=time.monotonic()
+            delta=int((now-last_tick)*1000)
+            if delta>=1000 or force and delta>0:
+                queue.add_elapsed(self.db,jid,delta)
+                last_tick=now
 
         def check():
-            if self.stop.is_set() or queue.get(self.db,jid)["status"]!="running":
+            tick()
+            try:
+                active=queue.get(self.db,jid)["status"]=="running"
+            except Exception:
+                active=False
+            if self.stop.is_set() or not active:
                 raise Interrupted()
 
         try:
@@ -331,6 +345,10 @@ class Worker:
             part=storage.work_file(self.db,job)
             final=storage.result_file(self.db,job)
             progress.begin(part)
+            check()
+            if job.get("restart_pending") and resume_cache.eligible(job):
+                resume_cache.remove(part)
+                queue.clear_restart(self.db,jid)
             part.unlink(missing_ok=True)
             final.unlink(missing_ok=True)
             limits=audio_limits.load(self.db) if job["format"] in prepare_audio.FORMATS else None
@@ -362,17 +380,28 @@ class Worker:
             check()
             check()
             storage.publish(part,final,check)
-            queue.finish(self.db,jid,"completed",size,metadata=details)
+            tick(True)
+            if not queue.finish(self.db,jid,"completed",size,metadata=details):
+                final.unlink(missing_ok=True)
         except Interrupted:
+            tick(True)
             queue.finish(self.db,jid,"queued")
         except (ProviderError,yandex.AdapterError,prepare_audio.AudioError,storage.StorageError) as exc:
             LOG.warning("Job %s rejected: %s",jid,str(exc))
+            tick(True)
             queue.finish(self.db,jid,"failed",error=str(exc))
         except Exception:
             LOG.exception("Direct job failed")
+            tick(True)
             queue.finish(self.db,jid,"failed",error="transfer_failed")
         finally:
             if part is not None:
-                progress.end(part)
                 part.unlink(missing_ok=True)
+                progress.end(part)
+            try:
+                state=queue.get(self.db,jid)["status"]
+            except Exception:
+                state="canceled"
+            if state in ("completed","canceled"):
+                resume_cache.cleanup_job(self.db,job)
         return True

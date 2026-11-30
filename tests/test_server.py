@@ -1044,7 +1044,8 @@ class ServerTests(unittest.TestCase):
                 self.assertNotIn("url",event)
                 progress.update(part,event)
                 view=queue.list_jobs(db,None,25,0,"active")
-                self.assertEqual(view["items"][0]["progress"],event)
+                self.assertEqual({k:v for k,v in view["items"][0]["progress"].items() if k in event},event)
+                self.assertIn("stage_elapsed_seconds",view["items"][0]["progress"])
                 self.assertEqual(view["counts"]["running"],1)
                 reporter("processing",chapters_done=4,chapters_total=138)
                 progress.update(part,progress.read_event(root/"progress.json"))
@@ -1175,7 +1176,7 @@ class ServerTests(unittest.TestCase):
                 conn.execute("ALTER TABLE jobs DROP COLUMN audio_vbr")
                 conn.execute("PRAGMA user_version=7")
             initialize(db)
-            self.assertEqual(SCHEMA_VERSION,10)
+            self.assertEqual(SCHEMA_VERSION,11)
             self.assertEqual(queue.get(db,old["id"])["audio_bitrate"],96)
             self.assertEqual(queue.get(db,old["id"])["audio_vbr"],"off")
             data={"source_url":"https://books.yandex.ru/audiobooks/sample123","format":"m4a","provider":"yandex","audio_vbr":"high"}
@@ -1665,3 +1666,92 @@ class ServerTests(unittest.TestCase):
         for role in ("work","books","audio","comics","export"):
             self.assertIn('data-folder-role="'+role+'"',html)
         self.assertIn('id="folderchoose"',html)
+
+
+    def test_resume_cache_integrity_and_interrupted_audio(self):
+        import asyncio
+        from unittest.mock import Mock,AsyncMock,patch
+        from server import yandex,prepare_audio,resume_cache
+        url="https://books.yandex.ru/audiobooks/sample123"
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            cache=root/"cache"
+            cache.mkdir(mode=0o700)
+            target=root/"book.zip"
+            client=Mock()
+            client.client.headers={"auth-token":"synthetic"}
+            client.api_get=AsyncMock(return_value={"tracks":[{"number":n,"title":"Chapter "+str(n),"offline":{"max_bit_rate":{"url":"https://audio.bookmate.ru/"+str(n)+".m3u8?sig=x"}}} for n in (1,2)]})
+            calls=[]
+            fail=True
+            def fetch(link,path,token,limit,on_bytes=None):
+                calls.append(link)
+                path.write_bytes(b"synthetic")
+                if fail and "/2.m4a" in link:
+                    raise yandex.AdapterError("yandex_network_error")
+                return 9
+            def run():
+                return asyncio.run(yandex.export_audio(client,{"audiobook":{"can_be_read":True}},{"title":"Test"},url,target,"m4a",prepare_audio))
+            with patch.dict("os.environ",{resume_cache.ENV:str(cache)}),patch.object(yandex,"fetch_audio_file",side_effect=fetch),patch.object(prepare_audio,"render") as render:
+                self.assertEqual(run(),4)
+                self.assertTrue((cache/"1.json").is_file())
+                self.assertFalse((cache/"2.json").exists())
+                fail=False
+                self.assertEqual(run(),0)
+                self.assertEqual(len(calls),3)
+                self.assertIn("/2.m4a",calls[-1])
+                render.assert_called_once()
+                (cache/"1.m4a").write_bytes(b"corrupted")
+                self.assertEqual(run(),0)
+                self.assertEqual(len(calls),4)
+                self.assertIn("/1.m4a",calls[-1])
+                self.assertNotIn("synthetic",(cache/"1.json").read_text())
+
+    def test_resume_transitions_and_elapsed(self):
+        from server import queue,storage,resume_cache
+        from server.app import initialize
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            db=root/"yabooks.sqlite3"
+            initialize(db)
+            (root/"results").mkdir()
+            j=queue.create(db,"https://books.yandex.ru/audiobooks/sample123","Test","mp3","yandex")
+            claimed=queue.claim(db,("yandex",))
+            part=storage.work_file(db,claimed)
+            cache,attempt=resume_cache.prepare(part)
+            queue.add_elapsed(db,j["id"],4500)
+            self.assertEqual(queue.transition(db,j["id"],"pause")["status"],"paused")
+            queue.add_elapsed(db,j["id"],2000)
+            self.assertEqual(queue.get(db,j["id"])["elapsed_ms"],4500)
+            queue.transition(db,j["id"],"resume")
+            self.assertEqual(queue.claim(db,("yandex",))["work_dir"],claimed["work_dir"])
+            queue.finish(db,j["id"],"failed",error="test")
+            self.assertTrue(cache.exists())
+            restarted=queue.transition(db,j["id"],"restart")
+            self.assertEqual(restarted["elapsed_ms"],0)
+            self.assertEqual(restarted["restart_pending"],1)
+            queue.transition(db,j["id"],"cancel")
+            self.assertFalse(cache.exists())
+
+    def test_progress_stage_eta(self):
+        from server import progress
+        from unittest.mock import patch
+        with patch.object(progress.time,"monotonic",return_value=10) as clock:
+            with tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                db=root/"yabooks.sqlite3"
+                from server.app import initialize
+                from server import queue,storage
+                initialize(db)
+                job=queue.create(db,"https://example.org/a","Test","epub","direct")
+                job=queue.claim(db)
+                part=storage.work_file(db,job)
+                progress.begin(part)
+                try:
+                    progress.update(part,{"stage":"processing","chapters_done":0,"chapters_total":10})
+                    clock.return_value=30
+                    progress.update(part,{"stage":"processing","chapters_done":5,"chapters_total":10})
+                    view=progress.attach(db,{**job,"status":"running"})["progress"]
+                    self.assertEqual(view["stage_elapsed_seconds"],20)
+                    self.assertEqual(view["stage_eta_seconds"],20)
+                finally:
+                    progress.end(part)

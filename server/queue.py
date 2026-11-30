@@ -7,7 +7,7 @@ from contextlib import closing
 from uuid import uuid4, UUID
 
 from fastapi import HTTPException
-from server import progress, storage
+from server import progress, storage, resume_cache
 
 
 def migrate(db):
@@ -34,7 +34,7 @@ def migrate(db):
     for column in ("book_title", "authors", "series", "series_index"):
         if column not in cols:
             db.execute("ALTER TABLE jobs ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''")
-    for column,definition in (("audio_quality","TEXT NOT NULL DEFAULT 'max'"),("audio_bitrate","INTEGER NOT NULL DEFAULT 0"),("batch_id","TEXT NOT NULL DEFAULT ''"),("audio_vbr","TEXT NOT NULL DEFAULT 'off'"),("source_job_id","TEXT NOT NULL DEFAULT ''"),("result_dir","TEXT NOT NULL DEFAULT ''"),("work_dir","TEXT NOT NULL DEFAULT ''")):
+    for column,definition in (("audio_quality","TEXT NOT NULL DEFAULT 'max'"),("audio_bitrate","INTEGER NOT NULL DEFAULT 0"),("batch_id","TEXT NOT NULL DEFAULT ''"),("audio_vbr","TEXT NOT NULL DEFAULT 'off'"),("source_job_id","TEXT NOT NULL DEFAULT ''"),("result_dir","TEXT NOT NULL DEFAULT ''"),("work_dir","TEXT NOT NULL DEFAULT ''"),("elapsed_ms","INTEGER NOT NULL DEFAULT 0"),("restart_pending","INTEGER NOT NULL DEFAULT 0")):
         if column not in cols:
             db.execute("ALTER TABLE jobs ADD COLUMN "+column+" "+definition)
     if upgrade:
@@ -100,27 +100,57 @@ def get(path, job_id):
 
 
 def transition(path, job_id, action):
-    transitions = {"pause": ("queued", "paused"), "resume": ("paused", "queued"), "cancel": (None, "canceled"), "retry": ("failed", "queued")}
-    before, after = transitions[action]
-    with closing(connect(path)) as db, db:
+    transitions={"pause":({"queued","running"},"paused"),"resume":({"paused"},"queued"),
+                 "cancel":({"queued","running","paused","failed"},"canceled"),
+                 "retry":({"failed"},"queued"),"restart":({"failed","paused"},"queued")}
+    allowed,after=transitions[action]
+    with closing(connect(path)) as db,db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        row=db.execute("SELECT * FROM jobs WHERE id=?",(job_id,)).fetchone()
         if row is None:
-            raise HTTPException(404, "Job not found")
-        if row["status"] == after:
+            raise HTTPException(404,"Job not found")
+        if row["status"]==after and action!="restart":
             return dict(row)
-        if row["status"] in ("canceled", "running", "completed") or (before and row["status"] != before):
-            raise HTTPException(409, "Invalid job transition")
+        if row["status"] not in allowed:
+            raise HTTPException(409,"Invalid job transition")
+        if action=="restart" and not resume_cache.eligible(dict(row)):
+            raise HTTPException(409,"Restart is only available for Yandex audio")
         try:
-            db.execute("UPDATE jobs SET status=?,updated_at=?,error='' WHERE id=?", (after,int(time.time()),job_id))
+            if action=="restart":
+                db.execute("UPDATE jobs SET status=?,updated_at=?,error='',elapsed_ms=0,restart_pending=1 WHERE id=?",(after,int(time.time()),job_id))
+            else:
+                db.execute("UPDATE jobs SET status=?,updated_at=?,error='' WHERE id=?",(after,int(time.time()),job_id))
         except sqlite3.IntegrityError:
-            raise HTTPException(409, "Active job already exists") from None
-        return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+            raise HTTPException(409,"Active job already exists") from None
+        result=dict(db.execute("SELECT * FROM jobs WHERE id=?",(job_id,)).fetchone())
+    if action=="cancel":
+        try:
+            active=progress.is_active(storage.work_file(path,result))
+        except storage.StorageError:
+            active=False
+        if not active:
+            result["cleanup_pending"]=not resume_cache.cleanup_job(path,result)
+    return result
+
+
+def add_elapsed(path,job_id,delta):
+    if delta<=0:
+        return
+    with closing(connect(path)) as db,db:
+        db.execute("UPDATE jobs SET elapsed_ms=elapsed_ms+? WHERE id=? AND status='running'",(int(delta),job_id))
+
+
+def clear_restart(path,job_id):
+    with closing(connect(path)) as db,db:
+        db.execute("UPDATE jobs SET restart_pending=0 WHERE id=? AND status='running'",(job_id,))
 
 
 def recover(path):
     with closing(connect(path)) as db, db:
         db.execute("UPDATE jobs SET status='queued', updated_at=? WHERE status='running'", (int(time.time()),))
+        terminal=[dict(row) for row in db.execute("SELECT * FROM jobs WHERE status IN ('completed','canceled') AND provider='yandex' AND work_dir<>''")]
+    for row in terminal:
+        resume_cache.cleanup_job(path,row)
 
 
 def claim(path, providers=("direct",),include_local=False):
@@ -134,16 +164,20 @@ def claim(path, providers=("direct",),include_local=False):
         if not row:
             return None
         settings=storage.load_db(db)
-        db.execute("UPDATE jobs SET status='running',updated_at=?,result_dir=?,work_dir=? WHERE id=?", (int(time.time()),settings.result_for(row["format"]),settings.work,row["id"]))
+        resume=resume_cache.eligible(dict(row)) and bool(row["work_dir"])
+        result_dir=row["result_dir"] if resume and row["result_dir"] else settings.result_for(row["format"])
+        work_dir=row["work_dir"] if resume else settings.work
+        db.execute("UPDATE jobs SET status='running',updated_at=?,result_dir=?,work_dir=? WHERE id=?", (int(time.time()),result_dir,work_dir,row["id"]))
         return dict(db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone())
 
 
 def finish(path, job_id, status, size=0, error="", metadata=None):
     with closing(connect(path)) as db, db:
-        db.execute("UPDATE jobs SET status=?,size_bytes=?,error=?,updated_at=? WHERE id=? AND status='running'", (status,size,error,int(time.time()),job_id))
-        if status == "completed" and metadata:
+        changed=db.execute("UPDATE jobs SET status=?,size_bytes=?,error=?,updated_at=? WHERE id=? AND status='running'", (status,size,error,int(time.time()),job_id)).rowcount
+        if changed and status == "completed" and metadata:
             db.execute("UPDATE jobs SET book_title=?,authors=?,series=?,series_index=? WHERE id=? AND status='completed'",
                        tuple(metadata[k] for k in ("book_title","authors","series","series_index"))+(job_id,))
+        return bool(changed)
 
 
 def update_metadata(path, job_id, metadata):
@@ -222,7 +256,7 @@ def delete_finished(path,jid):
         if staged is not None and staged.exists():
             os.rename(staged,source)
         raise
-    cleanup_pending=False
+    cleanup_pending=not resume_cache.cleanup_job(path,dict(row))
     if staged is not None:
         try:
             staged.unlink(missing_ok=True)
