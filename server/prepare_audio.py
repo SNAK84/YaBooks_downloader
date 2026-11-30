@@ -8,12 +8,9 @@ import warnings
 import zipfile
 from pathlib import Path
 from PIL import Image, ImageOps
-from server import metadata
+from server import metadata, audio_limits
 
 FORMATS=("m4a","mp3","m4b")
-MAX_BOOK=2*1024**3
-MAX_CHAPTER=256*1024**2
-MAX_CHAPTERS=500
 VBR_QUALITY={"highest":("0","2"),"high":("2","1.5"),"balanced":("4","1"),"compact":("6","0.7"),"smallest":("8","0.5")}
 
 
@@ -38,7 +35,7 @@ def probe(path):
         if len(streams)!=1 or streams[0].get("codec_name") not in ("aac","mp3") or streams[0].get("codec_tag_string")=="enca":
             raise ValueError()
         duration=float(data["format"]["duration"])
-        if not math.isfinite(duration) or not 0<duration<=86400:
+        if not math.isfinite(duration) or not 0<duration<=7*86400:
             raise ValueError()
         return streams[0],duration,data
     except (ValueError,KeyError,TypeError):
@@ -121,16 +118,22 @@ def encoding_args(mode,codec,bitrate=0,vbr="off"):
     return args
 
 
-def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:None,bitrate=0,vbr="off"):
+def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:None,bitrate=0,vbr="off",limits=None):
     """chapters: ordered (number, title, local path). No network access."""
+    limits=limits or audio_limits.current()
     encoding_args(mode,"",bitrate,vbr)
-    if mode not in FORMATS or not 0<len(chapters)<=MAX_CHAPTERS:
+    if mode not in FORMATS or not 0<len(chapters)<=limits.chapters:
         raise AudioError("audio_incomplete")
     chapters=sorted(chapters,key=lambda x:x[0])
     if [n for n,_,_ in chapters]!=list(range(1,len(chapters)+1)):
         raise AudioError("audio_incomplete")
-    if sum(p.stat().st_size for _,_,p in chapters)>MAX_BOOK:
-        raise AudioError("audio_size_limit")
+    sizes=[p.stat().st_size for _,_,p in chapters]
+    if any(n>limits.chapter_bytes for n in sizes):
+        raise AudioError("audio_chapter_limit")
+    if sum(sizes)>limits.source_bytes:
+        raise AudioError("audio_source_limit")
+    if not audio_limits.has_space(target.parent,limits):
+        raise AudioError("audio_disk_space")
     tags=book_tags(details,source)
     with tempfile.TemporaryDirectory(prefix=".audio-",dir=target.parent) as tmp:
         root=Path(tmp)
@@ -139,10 +142,13 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
         if jpg:
             coverpath.write_bytes(jpg)
         outputs=[]
+        output_bytes=0
         durations=[]
         width=max(2,len(str(len(chapters))))
         # For M4B use homogeneous AAC chapters and concatenate without another encoding.
         for number,title,path in chapters:
+            if not audio_limits.has_space(root,limits):
+                raise AudioError("audio_disk_space")
             report("processing",chapters_done=len(outputs),chapters_total=len(chapters),chapter=number)
             stream,duration,_=probe(path)
             ext="m4a" if mode=="m4b" else mode
@@ -156,6 +162,11 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
             cmd+=encoding_args(mode,stream["codec_name"],bitrate,vbr)
             cmd+=args_tags(tags,text(title) or f"Глава {number}",f"{number}/{len(chapters)}")
             run(cmd+[str(out)])
+            output_bytes+=out.stat().st_size
+            if output_bytes>limits.output_bytes:
+                raise AudioError("audio_output_limit")
+            if not audio_limits.has_space(root,limits):
+                raise AudioError("audio_disk_space")
             _,actual,_=probe(out)
             if abs(actual-duration)>1.0:
                 raise AudioError("audio_duration_mismatch")
@@ -163,6 +174,8 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
             outputs.append(out)
             report("processing",chapters_done=len(outputs),chapters_total=len(chapters))
         report("packaging",chapters_done=len(outputs),chapters_total=len(chapters))
+        if not audio_limits.has_space(root,limits,output_bytes+(len(outputs)+2)*4096+8*1024**2):
+            raise AudioError("audio_disk_space")
         if mode=="m4b":
             listing=root/"concat.txt"
             listing.write_text("".join("file '"+p.name+"'\n" for p in outputs),encoding="utf-8")
@@ -193,8 +206,8 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
                 if jpg:
                     z.write(coverpath,"cover.jpg")
                 z.writestr("metadata.json",json.dumps(tags,ensure_ascii=False))
-        if not 0<target.stat().st_size<=MAX_BOOK:
-            raise AudioError("audio_size_limit")
+        if not 0<target.stat().st_size<=limits.output_bytes:
+            raise AudioError("audio_output_limit")
 
 
 def read_tags(path,mode):
@@ -220,18 +233,19 @@ def read_tags(path,mode):
     return blank
 
 
-def validate(path,mode,check):
-    if not 0<path.stat().st_size<=MAX_BOOK:
-        raise AudioError("audio_size_limit")
+def validate(path,mode,check,limits=None):
+    limits=limits or audio_limits.current()
+    if not 0<path.stat().st_size<=limits.output_bytes:
+        raise AudioError("audio_output_limit")
     if mode=="m4b":
         probe(path)
     else:
         with zipfile.ZipFile(path) as z:
             names=z.namelist()
             chapters=[n for n in names if n.endswith("."+mode)]
-            if not 0<len(chapters)<=MAX_CHAPTERS or len(set(names))!=len(names) or any("/" in n or "\\" in n or n not in chapters+["cover.jpg","metadata.json"] for n in names):
+            if not 0<len(chapters)<=limits.chapters or len(set(names))!=len(names) or any("/" in n or "\\" in n or n not in chapters+["cover.jpg","metadata.json"] for n in names):
                 raise AudioError("audio_incomplete")
-            if sum(i.file_size for i in z.infolist())>MAX_BOOK or any(i.flag_bits&1 for i in z.infolist()):
+            if sum(i.file_size for i in z.infolist())>limits.output_bytes or any(i.flag_bits&1 for i in z.infolist()):
                 raise AudioError("audio_invalid_input")
             for info in z.infolist():
                 check()

@@ -1519,3 +1519,42 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(yandex.read_token(),"synthetic-mobile-token")
                 with self.assertRaisesRegex(yandex.AdapterError,"oauth_no_attempt"):
                     flow.finish("admin",good)
+
+
+    def test_audio_limits_persist_and_validate(self):
+        from server import audio_limits
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with TestClient(create_app(root)) as client:
+                endpoint="/api/v1/settings/audio-limits"
+                self.assertEqual(client.get(endpoint).status_code,401)
+                set_password(root/"yabooks.sqlite3",PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                values=client.get(endpoint).json()
+                self.assertEqual(values["source_mib"],16384)
+                updated={**values,"source_mib":32768,"output_mib":8192,"timeout_minutes":1440}
+                self.assertEqual(client.post(endpoint,json=updated).json(),updated)
+                self.assertEqual(audio_limits.load(root/"yabooks.sqlite3").output_bytes,8192*1024**2)
+                self.assertEqual(client.post(endpoint,json={**updated,"source_mib":0}).status_code,422)
+                self.assertEqual(client.post(endpoint,json=updated,headers={"sec-fetch-site":"cross-site"}).status_code,403)
+                self.assertEqual(client.get(endpoint).json(),updated)
+
+    def test_audio_limits_source_and_output_are_independent(self):
+        from server import audio_limits,prepare_audio
+        from unittest.mock import patch
+        limits=audio_limits.AudioLimits(source_mib=64,output_mib=128,chapter_mib=128)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            src=root/"source.m4a"
+            with src.open("wb") as f:
+                f.truncate(65*1024**2)
+            with self.assertRaisesRegex(prepare_audio.AudioError,"audio_source_limit"):
+                prepare_audio.render([(1,"Chapter",src)],{},"","m4a",root/"out.zip",limits=limits)
+            out=root/"oversize.zip"
+            with out.open("wb") as f:
+                f.truncate(129*1024**2)
+            with self.assertRaisesRegex(prepare_audio.AudioError,"audio_output_limit"):
+                prepare_audio.validate(out,"m4a",lambda:None,limits=limits)
+            with patch.dict("os.environ",audio_limits.child_env(limits)):
+                self.assertEqual(audio_limits.current().source_mib,64)
+                self.assertEqual(audio_limits.current().output_mib,128)

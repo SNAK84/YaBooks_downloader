@@ -1,0 +1,2 @@
+# alpha.19.4 — configurable audio limits
+Separate bounded source/output/chapter size, count, task timeout and free-space reserve. Stored in metadata JSON, no schema migration. Snapshot at claim, pass to both child and parent validation. Reserve checked at network transfer intervals, local extraction and processing stages; not a hard filesystem quota. Previously downloaded files remain inspectable after lowering limits. Seven-day maximum per probed media stream. Manual retry uses latest configuration. Automated tests; real long-book acceptance pending.

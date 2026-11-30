@@ -10,19 +10,22 @@ import time
 import tempfile
 import zipfile
 from pathlib import Path
-from server import prepare_audio as audio,progress
+from server import prepare_audio as audio,progress,audio_limits
 
 
-def chapter_entries(z,mode):
+def chapter_entries(z,mode,limits=None):
+    limits=limits or audio_limits.current()
     if mode not in ("mp3","m4a"):
         raise audio.AudioError("audio_invalid_input")
     infos=z.infolist()
-    if len(infos)>audio.MAX_CHAPTERS+2 or len({i.filename for i in infos})!=len(infos):
+    if len(infos)>limits.chapters+2 or len({i.filename for i in infos})!=len(infos):
         raise audio.AudioError("audio_invalid_input")
     entries=[]
     for i in infos:
-        if i.flag_bits&1 or i.file_size>audio.MAX_CHAPTER:
+        if i.flag_bits&1:
             raise audio.AudioError("audio_invalid_input")
+        if i.file_size>limits.chapter_bytes:
+            raise audio.AudioError("audio_chapter_limit")
         if i.filename in ("cover.jpg","metadata.json"):
             continue
         m=re.fullmatch(r"([0-9]{1,6})\."+mode,i.filename)
@@ -30,8 +33,10 @@ def chapter_entries(z,mode):
             raise audio.AudioError("audio_invalid_input")
         entries.append((int(m.group(1)),i))
     entries.sort(key=lambda x:x[0])
-    if not entries or [n for n,_ in entries]!=list(range(1,len(entries)+1)) or sum(i.file_size for i in infos)>audio.MAX_BOOK:
+    if not entries or [n for n,_ in entries]!=list(range(1,len(entries)+1)) :
         raise audio.AudioError("audio_incomplete")
+    if sum(i.file_size for i in infos)>limits.source_bytes:
+        raise audio.AudioError("audio_source_limit")
     return entries
 
 
@@ -72,7 +77,8 @@ def copy_chapter(z,info,path):
         shutil.copyfileobj(src,out,65536)
 
 
-def inspect(path,mode):
+def inspect(path,mode,limits=None):
+    limits=audio_limits.inspection_limits(limits)
     if mode=="m4b":
         stream,duration,data=audio.probe(path)
         streams=[(stream,duration)]
@@ -80,10 +86,12 @@ def inspect(path,mode):
     elif mode in ("mp3","m4a"):
         streams=[]
         with zipfile.ZipFile(path) as z,tempfile.TemporaryDirectory(prefix=".inspect-",dir=path.parent) as tmp:
-            entries=chapter_entries(z,mode)
+            entries=chapter_entries(z,mode,limits)
             count=len(entries)
             for n,info in entries:
                 p=Path(tmp)/f"{n}.{mode}"
+                if not audio_limits.has_space(p.parent,limits,info.file_size):
+                    raise audio.AudioError("audio_disk_space")
                 copy_chapter(z,info,p)
                 stream,duration,_=audio.probe(p)
                 streams.append((stream,duration))
@@ -105,9 +113,10 @@ def inspect(path,mode):
             "channels":sorted({s["channels"] for s,_ in streams if type(s.get("channels")) is int})}
 
 
-def convert(path,source_mode,target,mode,bitrate,vbr,report=progress.noop):
+def convert(path,source_mode,target,mode,bitrate,vbr,report=progress.noop,limits=None):
+    limits=limits or audio_limits.current()
     with zipfile.ZipFile(path) as z,tempfile.TemporaryDirectory(prefix=".local-chapters-",dir=target.parent) as tmp:
-        entries=chapter_entries(z,source_mode)
+        entries=chapter_entries(z,source_mode,limits)
         raw=zip_field(z,"metadata.json",65536)
         tags=json.loads(raw) if raw else {}
         if not isinstance(tags,dict):
@@ -121,22 +130,25 @@ def convert(path,source_mode,target,mode,bitrate,vbr,report=progress.noop):
         report("starting")
         for n,info in entries:
             p=Path(tmp)/f"{n}.{source_mode}"
+            if not audio_limits.has_space(p.parent,limits,info.file_size):
+                raise audio.AudioError("audio_disk_space")
             copy_chapter(z,info,p)
             _,_,data=audio.probe(p)
             title=audio.text(data.get("format",{}).get("tags",{}).get("title"))
             chapters.append((n,title,p))
         audio.render(chapters,details,audio.text(tags.get("source"),2048),mode,target,zip_field(z,"cover.jpg",8*1024**2),
-                     report=report,bitrate=bitrate,vbr=vbr)
+                     report=report,bitrate=bitrate,vbr=vbr,limits=limits)
 
 
-def process(path,source_mode,target,mode,bitrate,vbr,check):
+def process(path,source_mode,target,mode,bitrate,vbr,check,limits=None):
+    limits=limits or audio_limits.current()
     with tempfile.TemporaryDirectory(prefix=".local-audio-",dir=target.parent) as tmp:
         root=Path(tmp)
         out=root/("result.m4b" if mode=="m4b" else "result.zip")
         event=root/"progress.json"
         proc=subprocess.Popen([sys.executable,"-m","server.audio_assets",str(path),source_mode,str(out),mode,str(bitrate),vbr],
-                              start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        deadline=time.monotonic()+7200
+                              start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=audio_limits.child_env(limits))
+        deadline=time.monotonic()+limits.timeout_minutes*60
         try:
             while proc.poll() is None:
                 check()
@@ -146,8 +158,10 @@ def process(path,source_mode,target,mode,bitrate,vbr,check):
                 if time.monotonic()>=deadline:
                     raise audio.AudioError("audio_processing_failed")
                 time.sleep(.25)
-            if proc.returncode or not out.is_file() or not 0<out.stat().st_size<=audio.MAX_BOOK:
-                raise audio.AudioError("audio_processing_failed")
+            if proc.returncode:
+                raise audio.AudioError({43:"audio_disk_space",44:"audio_chapter_limit",45:"audio_output_limit",46:"audio_source_limit"}.get(proc.returncode,"audio_processing_failed"))
+            if not out.is_file() or not 0<out.stat().st_size<=limits.output_bytes:
+                raise audio.AudioError("audio_output_limit")
             check()
             size=out.stat().st_size
             out.replace(target)
@@ -169,5 +183,7 @@ if __name__=="__main__":
         src,source_mode,dst,mode,bitrate,vbr=sys.argv[1:]
         target=Path(dst)
         convert(Path(src),source_mode,target,mode,int(bitrate),vbr,progress.Reporter(target.parent/"progress.json"))
+    except audio.AudioError as exc:
+        raise SystemExit({"audio_source_limit":46,"audio_disk_space":43,"audio_chapter_limit":44,"audio_output_limit":45}.get(str(exc),1))
     except Exception:
         raise SystemExit(1)

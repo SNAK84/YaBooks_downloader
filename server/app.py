@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from server import auth, queue, engine, opds, metadata, covers, profiles, integration, yandex, yandex_oauth
+from server import auth, queue, engine, opds, metadata, covers, profiles, integration, yandex, yandex_oauth, audio_limits
 from server.dashboard import DASHBOARD
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -16,7 +16,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.19.3"
+VERSION = "2.0.0-alpha.19.4"
 SCHEMA_VERSION = 9
 
 
@@ -180,7 +180,7 @@ body:has(.workspace)>small{font-size:12px}
 .workspace .inputrow button{flex:0 0 auto}
 .workspace .step{margin:20px 0 8px;padding-top:14px;border-top:1px solid var(--line)}
 .workspace .fieldgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px 14px}
-.workspace .fieldgrid label select,.workspace #audiopreset{display:block;width:100%;margin-top:5px}
+.workspace .fieldgrid label select,.workspace .fieldgrid label input:not([type=checkbox]),.workspace #audiopreset{display:block;width:100%;margin-top:5px}
 .workspace .advanced{font-size:.9rem;margin:10px 0;color:inherit}
 .workspace .advanced summary{opacity:.8}
 .workspace .submitrow{border-top:1px solid var(--line);margin-top:18px;padding-top:10px}
@@ -209,7 +209,7 @@ body:has(.workspace)>small{font-size:12px}
  .workspace .profilecard summary{overflow-wrap:anywhere}.workspace .profilecard summary strong{margin-right:12px}.workspace .profilecard summary small{display:block;margin-left:17px;margin-top:3px;opacity:.75}.workspace .profilecard .widefield{grid-column:1/-1}.workspace .profilecard .fieldgrid{margin-top:10px}.workspace .profilecard input:not([type=checkbox]){display:block;width:100%;margin-top:5px}.workspace .subtle{font-size:.85rem;color:var(--accent);border:0;background:transparent}
 @media(max-width:740px){.workspace .layout{display:block}.workspace nav .navlabel{display:none}.workspace nav button{flex:1 1 135px}.workspace #jobs .jobcard{grid-template-columns:64px minmax(0,1fr);gap:10px;padding:10px}.workspace .jobart{width:64px;height:86px}.workspace .inputrow button{width:100%}.workspace .stats{gap:5px}.workspace .stat{padding:8px}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.19.3 · AUTH-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.19.4 · AUTH-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -616,7 +616,7 @@ history.replaceState(null,'',location.pathname);
         if not path.is_file() or path.is_symlink() or path.stat().st_size!=job["size_bytes"]:
             raise HTTPException(404,"File unavailable")
         try:
-            return audio_assets.inspect(path,job["format"])
+            return audio_assets.inspect(path,job["format"],audio_limits.load(db_path))
         except Exception:
             raise HTTPException(422,"Audio information unavailable") from None
 
@@ -650,6 +650,17 @@ history.replaceState(null,'',location.pathname);
                 skipped += 1
         return {"updated": updated, "skipped": skipped,
                 "next": rows[-1]["id"] if len(rows) == 25 else None}
+
+    @app.get("/api/v1/settings/audio-limits")
+    def get_audio_limits(request: Request):
+        require(request)
+        return audio_limits.load(db_path)
+
+    @app.post("/api/v1/settings/audio-limits")
+    def set_audio_limits(request: Request, body: audio_limits.AudioLimits):
+        require(request)
+        require_json(request)
+        return audio_limits.save(db_path,body)
 
     @app.get("/api/v1/settings/audio-profiles")
     def audio_profiles(request: Request):

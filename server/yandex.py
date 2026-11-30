@@ -15,7 +15,7 @@ import signal
 import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, urljoin
-from server import progress
+from server import progress, audio_limits
 
 SOURCE = Path("/legacy")
 TOKEN = Path(os.environ.get("YABOOKS_DATA_DIR","/data")) / "secrets" / "yandex" / "token.txt"
@@ -33,7 +33,7 @@ EXIT_ERRORS = {
     22:"invalid_cbz",23:"comic_export_unavailable",24:"comic_export_host_not_allowed",
     25:"audio_export_unavailable",26:"audio_incomplete",27:"audio_processing_failed",28:"audio_invalid_input",29:"audio_duration_mismatch",30:"audio_size_limit",
     31:"audio_access_denied",32:"audio_availability_unknown",33:"yandex_auth_required",34:"yandex_forbidden",35:"yandex_book_not_found",
-    36:"audio_stream_only",37:"audio_file_origin_unsupported",38:"audio_offline_unavailable",39:"audio_file_incomplete",40:"non_public_address",41:"dns_failed",42:"tls_failed",
+    36:"audio_stream_only",37:"audio_file_origin_unsupported",38:"audio_offline_unavailable",39:"audio_file_incomplete",40:"non_public_address",41:"dns_failed",42:"tls_failed",43:"audio_disk_space",44:"audio_chapter_limit",45:"audio_output_limit",46:"audio_source_limit",
 }
 VALIDATION_EXIT = {value:code for code,value in EXIT_ERRORS.items()}
 TOKEN_LOCK = threading.RLock()
@@ -302,7 +302,8 @@ def inspect_collection(url,transport=None):
     return {"items":items,"limited":limited,"kind":kind}
 
 
-def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off"):
+def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off",limits=None):
+    limits=limits or audio_limits.current()
     if not enabled() or not configured():
         raise AdapterError("yandex_not_configured")
     kind=source_format(url)
@@ -314,8 +315,8 @@ def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off"):
         out=Path(temp)/("result."+("zip" if mode in ("m4a","mp3") else mode))
         proc=subprocess.Popen([sys.executable,"-m","server.yandex",url,str(out),mode,quality,str(bitrate),vbr],start_new_session=True,
                               stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL)
-        deadline=time.monotonic()+(7200 if is_audio else 180)
+                              stderr=subprocess.DEVNULL,env=audio_limits.child_env(limits))
+        deadline=time.monotonic()+(limits.timeout_minutes*60 if is_audio else 180)
         try:
             while proc.poll() is None:
                 check()
@@ -328,7 +329,7 @@ def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off"):
             if proc.returncode:
                 raise AdapterError(EXIT_ERRORS.get(proc.returncode,"yandex_transfer_failed"))
             check()
-            if not out.is_file() or out.is_symlink() or not 0 < out.stat().st_size <= (2*1024**3 if is_audio else MAX_BYTES):
+            if not out.is_file() or out.is_symlink() or not 0 < out.stat().st_size <= (limits.output_bytes if is_audio else MAX_BYTES):
                 raise AdapterError("yandex_invalid_file")
             size=out.stat().st_size
             os.replace(out,target)
@@ -545,7 +546,11 @@ def fetch_audio_file(link,path,token,limit,on_bytes=None):
                 expected=int(length) if length is not None else None
                 if expected is not None and not 0<expected<=limit:
                     raise AdapterError("audio_size_limit")
+                settings=audio_limits.current()
+                if not audio_limits.has_space(path.parent,settings,expected or 0):
+                    raise AdapterError("audio_disk_space")
                 size=0
+                next_space_check=0
                 if on_bytes:
                     on_bytes(0,expected or 0)
                 with path.open("xb") as out:
@@ -553,6 +558,10 @@ def fetch_audio_file(link,path,token,limit,on_bytes=None):
                         size+=len(chunk)
                         if size>limit:
                             raise AdapterError("audio_size_limit")
+                        if size>=next_space_check:
+                            if not audio_limits.has_space(path.parent,settings,len(chunk)):
+                                raise AdapterError("audio_disk_space")
+                            next_space_check=size+8*1024**2
                         out.write(chunk)
                         if on_bytes:
                             on_bytes(size,expected or 0)
@@ -584,11 +593,12 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
     status=audio_export_status(book)
     if status not in ("ready","audio_playlist_required"):
         return VALIDATION_EXIT[status]
+    limits=audio_limits.current()
     report("chapters")
     try:
         if status=="ready":
             tracks=book["export"]["chapters"]
-            if not 0<len(tracks)<=audio.MAX_CHAPTERS:
+            if not 0<len(tracks)<=limits.chapters:
                 return 26
             validated=[]
             for track in tracks:
@@ -604,7 +614,7 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
         else:
             uid=reference(url)
             playlist=await client.api_get("https://api.bookmate.yandex.net/api/v5/audiobooks/"+uid+"/playlists.json")
-            validated=playlist_files(playlist,audio.MAX_CHAPTERS,quality)
+            validated=playlist_files(playlist,limits.chapters,quality)
     except AdapterError as exc:
         return VALIDATION_EXIT.get(str(exc),25)
     with tempfile.TemporaryDirectory(prefix=".audio-source-",dir=target.parent) as tmp:
@@ -618,10 +628,16 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
             report("downloading",chapters_done=len(chapters),chapters_total=count,chapter=n,bytes_done=total,file_bytes=0,rate=int(total/max(.001,time.monotonic()-started)))
             def on_bytes(size,expected):
                 report("downloading",force=False,chapters_done=len(chapters),chapters_total=count,chapter=n,bytes_done=total+size,file_bytes=size,file_total=expected,rate=int((total+size)/max(.001,time.monotonic()-started)))
+            remaining=limits.source_bytes-total
+            if remaining<=0:
+                return VALIDATION_EXIT["audio_source_limit"]
             try:
-                size=await asyncio.to_thread(fetch_audio_file,link,path,client.client.headers.get("auth-token"),min(audio.MAX_CHAPTER,audio.MAX_BOOK-total),on_bytes)
+                size=await asyncio.to_thread(fetch_audio_file,link,path,client.client.headers.get("auth-token"),min(limits.chapter_bytes,remaining),on_bytes)
             except AdapterError as exc:
-                return VALIDATION_EXIT.get(str(exc),4)
+                code=str(exc)
+                if code=="audio_size_limit":
+                    code="audio_source_limit" if remaining<=limits.chapter_bytes else "audio_chapter_limit"
+                return VALIDATION_EXIT.get(code,4)
             total+=size
             chapters.append((n,title,path))
             report("downloading",chapters_done=len(chapters),chapters_total=count,bytes_done=total,rate=int(total/max(.001,time.monotonic()-started)))
