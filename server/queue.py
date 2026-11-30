@@ -77,7 +77,7 @@ def list_jobs(path, status, limit, offset, scope="all"):
     with closing(connect(path)) as db:
         total = db.execute("SELECT count(*) FROM jobs" + where, args).fetchone()[0]
         rows = db.execute("SELECT * FROM jobs" + where + " ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?", args + (limit, offset)).fetchall()
-            counts = {row[0]:row[1] for row in db.execute("SELECT status,count(*) FROM jobs GROUP BY status")}
+        counts = {row[0]:row[1] for row in db.execute("SELECT status,count(*) FROM jobs GROUP BY status")}
     return {"items": [progress.attach(path,dict(row)) for row in rows], "total": total, "limit": limit, "offset": offset, "counts":counts}
 
 
