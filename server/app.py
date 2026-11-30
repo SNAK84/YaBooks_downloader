@@ -16,7 +16,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.17"
+VERSION = "2.0.0-alpha.18"
 SCHEMA_VERSION = 9
 
 
@@ -158,8 +158,56 @@ body:has(.workspace)>section{padding:0;border:0}
 .workspace #query{width:min(100%,420px)}
 .workspace strong,.workspace small{overflow-wrap:anywhere}
 @media(max-width:740px){body:has(.workspace){margin:12px auto;padding:0 12px}.workspace .layout{display:block}.workspace nav{position:static;display:flex;flex-wrap:wrap;margin-bottom:12px}.workspace nav button{flex:1 1 100px;text-align:center}.workspace section,.workspace .panel{padding:12px}.workspace #jobs img{max-width:80px!important}}
+
+.workspace{--panel:light-dark(#fff,#20242c);--muted:light-dark(#f2f5f9,#181c23);--accent:light-dark(#215eb3,#9cc4ff)}
+body:has(.workspace){max-width:1380px;margin:20px auto}
+body:has(.workspace)>h1{font-size:23px;margin:0 0 2px;letter-spacing:-.4px}
+body:has(.workspace)>small{font-size:12px}
+.workspace .toolbar{margin:18px 0 12px;padding:0 0 14px;border-bottom:1px solid var(--line)}
+.workspace .toolbar h2{font-size:24px;margin:0}
+.workspace .toolbar p{margin:4px 0 0}
+.workspace .muted{opacity:.72;font-size:.88rem}
+.workspace .layout{grid-template-columns:220px minmax(0,1fr);gap:24px}
+.workspace nav{gap:4px}
+.workspace nav button{border:0;background:transparent;padding:12px 10px;display:flex;align-items:center;gap:10px}
+.workspace nav button span{width:20px;text-align:center;font-size:1.15em}
+.workspace .navlabel{padding:10px 10px 4px;font-size:11px;letter-spacing:.08em}
+.workspace .accountmenu{font-size:.9rem}
+.workspace summary{cursor:pointer}
+.workspace .sourcehead,.workspace .inputrow,.workspace .submitrow,.workspace .jobtools,.workspace .filterrow,.workspace .jobactions,.workspace .pager{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.workspace .sourcehead,.workspace .jobtools,.workspace .submitrow{justify-content:space-between}
+.workspace .inputrow input{flex:1 1 270px;min-width:0}
+.workspace .inputrow button{flex:0 0 auto}
+.workspace .step{margin:20px 0 8px;padding-top:14px;border-top:1px solid var(--line)}
+.workspace .fieldgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px 14px}
+.workspace .fieldgrid label select,.workspace #audiopreset{display:block;width:100%;margin-top:5px}
+.workspace .advanced{font-size:.9rem;margin:10px 0;color:inherit}
+.workspace .advanced summary{opacity:.8}
+.workspace .submitrow{border-top:1px solid var(--line);margin-top:18px;padding-top:10px}
+.workspace .submitrow label{flex:1 1 260px;margin:0;font-size:.9rem}
+.workspace .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:8px 0 14px}
+.workspace .stat{display:grid;text-align:left;gap:2px;margin:0;background:var(--muted)}
+.workspace .stat strong{font-size:1.5rem;font-variant-numeric:tabular-nums}
+.workspace .stat span{font-size:.8rem;opacity:.8}
+.workspace .stat[aria-pressed="true"]{border-color:var(--accent)}
+.workspace .filterrow label{margin:0}
+.workspace .filterrow #count{margin-left:auto}
+.workspace #jobs .jobcard{display:grid;grid-template-columns:88px minmax(0,1fr);gap:16px;padding:14px;margin:10px 0;border-radius:10px}
+.workspace .jobart{position:relative;width:88px;height:118px;background:var(--muted);border-radius:8px;display:grid;place-items:center;overflow:hidden;font-size:12px;opacity:.95}
+.workspace #jobs .jobart img{position:absolute;inset:0;float:none;width:100%;height:100%;max-width:none!important;max-height:none;object-fit:contain;margin:0!important;border-radius:0;background:var(--muted)}
+.workspace .jobbody{min-width:0}
+.workspace .jobtitle{display:block;font-size:1.06rem;margin:0 0 4px}
+.workspace .jobbody p{margin:6px 0;font-size:.9rem}
+.workspace .jobbody .status{font-size:.85rem}
+.workspace .jobactions{margin-top:10px}
+.workspace .downloadbutton{display:inline-block;background:var(--accent);color:light-dark(white,#111827);border-radius:8px;padding:10px 12px;text-decoration:none;font-size:.9rem}
+.workspace .danger{color:light-dark(#a51c30,#ffb1b8)}
+.workspace .jobmore{margin-bottom:0}
+.workspace .empty{text-align:center;padding:35px 12px;color:inherit}
+.workspace .pager{justify-content:flex-end}
+@media(max-width:740px){.workspace .layout{display:block}.workspace nav .navlabel{display:none}.workspace nav button{flex:1 1 135px}.workspace #jobs .jobcard{grid-template-columns:64px minmax(0,1fr);gap:10px;padding:10px}.workspace .jobart{width:64px;height:86px}.workspace .inputrow button{width:100%}.workspace .stats{gap:5px}.workspace .stat{padding:8px}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.17 · UI-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.18 · UI-003</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:

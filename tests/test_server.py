@@ -1269,3 +1269,23 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(client.post("/api/v1/settings/audio-profiles",json={"items":items[:1]},headers={"sec-fetch-site":"cross-site"}).status_code,403)
                 self.assertEqual(client.post("/api/v1/settings/audio-profiles",json={"items":items[:1]}).status_code,200)
                 self.assertEqual(len(profiles.load_audio(db).items),1)
+
+
+    def test_ui_navigation_and_separate_queue(self):
+        from server.dashboard import DASHBOARD
+        from html.parser import HTMLParser
+        class IDs(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.ids=[]
+            def handle_starttag(self,tag,attrs):
+                self.ids.extend(v for k,v in attrs if k=="id")
+        parser=IDs()
+        parser.feed(DASHBOARD)
+        self.assertEqual(len(parser.ids),len(set(parser.ids)))
+        html=DASHBOARD.split("<script>")[0]
+        self.assertIn("Добавить книги",html)
+        self.assertIn("Мои загрузки",html)
+        self.assertLess(html.index('id="directadd"'),html.index('id="tab-downloads"'))
+        self.assertGreater(html.index('id="yandexconnection"'),html.index('id="tab-settings"'))
+        self.assertIn('id="jobempty"',html)
