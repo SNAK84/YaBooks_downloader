@@ -15,6 +15,7 @@ import signal
 import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, urljoin
+from server import progress
 
 SOURCE = Path("/legacy")
 TOKEN = Path(os.environ.get("YABOOKS_DATA_DIR","/data")) / "secrets" / "yandex" / "token.txt"
@@ -230,6 +231,9 @@ def fetch(url, target, check, mode=None):
         try:
             while proc.poll() is None:
                 check()
+                event=progress.read_event(Path(temp)/"progress.json")
+                if event:
+                    progress.update(target,event)
                 if time.monotonic()>=deadline:
                     raise AdapterError("yandex_timeout")
                 time.sleep(.25)
@@ -253,7 +257,7 @@ def fetch(url, target, check, mode=None):
                     proc.wait()
 
 
-async def export_epub(url, target, mode=None):
+async def export_epub(url, target, mode=None, report=progress.noop):
     # Use the existing local client without the interactive 401 handler.
     import httpx
     from server import engine, prepare_epub, prepare_cbz, prepare_audio
@@ -281,13 +285,14 @@ async def export_epub(url, target, mode=None):
         client.client.headers.pop("app-user-agent",None)
         client.client.headers["User-Agent"]="YaBooks-Server/2"
         client.client.follow_redirects=False
+        report("metadata")
         info,details=await client.get_resource_info(uid,kind)
         book=info.get(kind,info)
         if fmt=="audio":
             status=audio_export_status(book)
             if status not in ("ready","audio_playlist_required"):
                 return VALIDATION_EXIT[status]
-            return await export_audio(client,info,details,url,target,mode,prepare_audio)
+            return await export_audio(client,info,details,url,target,mode,prepare_audio,report)
         if not isinstance(book,dict) or book.get("can_be_read") is not True:
             return 3
         if fmt=="cbz":
@@ -305,21 +310,28 @@ async def export_epub(url, target, mode=None):
                 return 24
         else:
             archive=URLS["book_content"].format(uuid=uid)
+        report("downloading",bytes_done=0,file_bytes=0)
+        started=time.monotonic()
         async with client.client.stream("GET",archive,follow_redirects=False) as response:
             if 300<=response.status_code<400:
                 return 6
             response.raise_for_status()
             total=0
+            length=response.headers.get("content-length","")
+            expected=int(length) if length.isdigit() and len(length)<12 else 0
+            report("downloading",bytes_done=0,file_bytes=0,file_total=expected)
             with target.open("xb") as f:
                 async for chunk in response.aiter_bytes(65536):
                     total+=len(chunk)
                     if total>MAX_BYTES:
                         return 13
                     f.write(chunk)
+                    report("downloading",force=False,bytes_done=total,file_bytes=total,file_total=expected,rate=int(total/max(.001,time.monotonic()-started)))
                 f.flush()
                 os.fsync(f.fileno())
         if not total:
             return 12
+        report("processing",bytes_done=total)
         if fmt=="epub":
             engine.normalize_epub(target,lambda:None)
             prepare_epub.prepare(target,details,url)
@@ -413,7 +425,7 @@ def playlist_files(playlist,limit):
     return ordered_files(selected)
 
 
-def fetch_audio_file(link,path,token,limit):
+def fetch_audio_file(link,path,token,limit,on_bytes=None):
     """Bounded, pinned HTTPS transfer. Credentials are sent to the API only."""
     from server import engine
     import http.client
@@ -445,12 +457,16 @@ def fetch_audio_file(link,path,token,limit):
                 if expected is not None and not 0<expected<=limit:
                     raise AdapterError("audio_size_limit")
                 size=0
+                if on_bytes:
+                    on_bytes(0,expected or 0)
                 with path.open("xb") as out:
                     while chunk:=response.read1(65536):
                         size+=len(chunk)
                         if size>limit:
                             raise AdapterError("audio_size_limit")
                         out.write(chunk)
+                        if on_bytes:
+                            on_bytes(size,expected or 0)
                 if not size or (expected is not None and size!=expected):
                     raise AdapterError("audio_file_incomplete")
                 return size
@@ -471,7 +487,7 @@ def ordered_files(selected):
     return selected
 
 
-async def export_audio(client,info,details,url,target,mode,audio):
+async def export_audio(client,info,details,url,target,mode,audio,report=progress.noop):
     """Use the authorized chapter listing and the original offline file convention."""
     if mode not in audio.FORMATS:
         return 25
@@ -479,6 +495,7 @@ async def export_audio(client,info,details,url,target,mode,audio):
     status=audio_export_status(book)
     if status not in ("ready","audio_playlist_required"):
         return VALIDATION_EXIT[status]
+    report("chapters")
     try:
         if status=="ready":
             tracks=book["export"]["chapters"]
@@ -505,14 +522,21 @@ async def export_audio(client,info,details,url,target,mode,audio):
         root=Path(tmp)
         chapters=[]
         total=0
+        started=time.monotonic()
+        count=len(validated)
         for n,title,link in validated:
             path=root/(str(n)+Path(urlsplit(link).path).suffix.lower())
+            report("downloading",chapters_done=len(chapters),chapters_total=count,chapter=n,bytes_done=total,file_bytes=0)
+            def on_bytes(size,expected):
+                report("downloading",force=False,chapters_done=len(chapters),chapters_total=count,chapter=n,bytes_done=total+size,file_bytes=size,file_total=expected,rate=int((total+size)/max(.001,time.monotonic()-started)))
             try:
-                size=await asyncio.to_thread(fetch_audio_file,link,path,client.client.headers.get("auth-token"),min(audio.MAX_CHAPTER,audio.MAX_BOOK-total))
+                size=await asyncio.to_thread(fetch_audio_file,link,path,client.client.headers.get("auth-token"),min(audio.MAX_CHAPTER,audio.MAX_BOOK-total),on_bytes)
             except AdapterError as exc:
                 return VALIDATION_EXIT.get(str(exc),4)
             total+=size
             chapters.append((n,title,path))
+            report("downloading",chapters_done=len(chapters),chapters_total=count,bytes_done=total)
+        report("cover",chapters_done=count,chapters_total=count,bytes_done=total)
         cover=None
         cover_url=details.get("cover_url")
         if isinstance(cover_url,str):
@@ -522,7 +546,9 @@ async def export_audio(client,info,details,url,target,mode,audio):
                 cover=coverfile.read_bytes()
             except (AdapterError,OSError):
                 pass
-        audio.render(chapters,details,url,mode,target,cover)
+        def audio_progress(stage,**fields):
+            report(stage,bytes_done=total,**fields)
+        audio.render(chapters,details,url,mode,target,cover,report=audio_progress)
         return 0
 
 
@@ -530,6 +556,6 @@ if __name__=="__main__":
     if len(sys.argv) not in (3,4) or not enabled() or not configured():
         raise SystemExit(2)
     try:
-        raise SystemExit(asyncio.run(export_epub(sys.argv[1],Path(sys.argv[2]),sys.argv[3] if len(sys.argv)==4 else None)))
+        raise SystemExit(asyncio.run(export_epub(sys.argv[1],Path(sys.argv[2]),sys.argv[3] if len(sys.argv)==4 else None,progress.Reporter(Path(sys.argv[2]).parent/"progress.json"))))
     except Exception:
         raise SystemExit(4)

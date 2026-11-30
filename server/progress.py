@@ -1,0 +1,89 @@
+"""Transient job progress; no database changes or sensitive source URLs."""
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+STAGES=frozenset(("starting","metadata","chapters","downloading","cover","processing","packaging","validating"))
+FIELDS=("chapters_done","chapters_total","chapter","bytes_done","file_bytes","file_total","rate")
+LOCK=threading.Lock()
+ACTIVE={}
+
+
+def clean(data):
+    if not isinstance(data,dict) or data.get("stage") not in STAGES:
+        return None
+    result={"stage":data["stage"]}
+    for key in FIELDS:
+        value=data.get(key)
+        if type(value) is int and 0<=value<=2**53-1:
+            result[key]=value
+    for done,total in (("chapters_done","chapters_total"),("chapter","chapters_total"),("file_bytes","file_total")):
+        if result.get(total,0) and result.get(done,0)>result[total]:
+            result.pop(total,None)
+    return result
+
+
+def begin(path):
+    with LOCK:
+        ACTIVE[str(path)]={"stage":"starting"}
+
+
+def update(path,data):
+    data=clean(data)
+    if data:
+        with LOCK:
+            if str(path) in ACTIVE:
+                ACTIVE[str(path)]=data
+
+
+def end(path):
+    with LOCK:
+        ACTIVE.pop(str(path),None)
+
+
+def attach(db_path,job):
+    if job["status"]=="running":
+        path=Path(db_path).parent/"results"/(job["id"]+".part")
+        with LOCK:
+            job["progress"]=dict(ACTIVE.get(str(path),{"stage":"starting"}))
+    return job
+
+
+def read_event(path):
+    try:
+        with path.open("rb") as f:
+            raw=f.read(4097)
+        if len(raw)<=4096:
+            return clean(json.loads(raw))
+    except (OSError,ValueError,TypeError):
+        pass
+    return None
+
+
+class Reporter:
+    """Atomic bounded snapshots from child process, at most once per second
+    during byte transfer. Stage and chapter boundaries are immediate."""
+    def __init__(self,path):
+        self.path=Path(path)
+        self.last=0
+
+    def __call__(self,stage,force=True,**fields):
+        now=time.monotonic()
+        if not force and now-self.last<1:
+            return
+        data=clean({"stage":stage,**fields})
+        if data is None:
+            return
+        temp=self.path.with_suffix(".tmp")
+        try:
+            temp.write_text(json.dumps(data),encoding="utf-8")
+            os.replace(temp,self.path)
+            self.last=now
+        except OSError:
+            pass
+
+
+def noop(*args,**kwargs):
+    pass

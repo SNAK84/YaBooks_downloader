@@ -101,7 +101,7 @@ def args_tags(tags,title,track=None):
     return result
 
 
-def render(chapters,details,source,mode,target,cover=None):
+def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:None):
     """chapters: ordered (number, title, local path). No network access."""
     if mode not in FORMATS or not 0<len(chapters)<=MAX_CHAPTERS:
         raise AudioError("audio_incomplete")
@@ -122,6 +122,7 @@ def render(chapters,details,source,mode,target,cover=None):
         width=max(2,len(str(len(chapters))))
         # For M4B use homogeneous AAC chapters and concatenate without another encoding.
         for number,title,path in chapters:
+            report("processing",chapters_done=len(outputs),chapters_total=len(chapters),chapter=number)
             stream,duration,_=probe(path)
             ext="m4a" if mode=="m4b" else mode
             out=root/f"{number:0{width}d}.{ext}"
@@ -146,6 +147,8 @@ def render(chapters,details,source,mode,target,cover=None):
                 raise AudioError("audio_duration_mismatch")
             durations.append(actual)
             outputs.append(out)
+            report("processing",chapters_done=len(outputs),chapters_total=len(chapters))
+        report("packaging",chapters_done=len(outputs),chapters_total=len(chapters))
         if mode=="m4b":
             listing=root/"concat.txt"
             listing.write_text("".join("file '"+p.name+"'\n" for p in outputs),encoding="utf-8")

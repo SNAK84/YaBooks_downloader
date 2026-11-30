@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit, parse_qsl, urljoin
-from server import queue, metadata, yandex, prepare_audio
+from server import queue, metadata, yandex, prepare_audio, progress
 
 LOG = logging.getLogger(__name__)
 MAX_BYTES = 100 * 1024 * 1024
@@ -146,6 +146,9 @@ def fetch_one(url, target, hosts, check, deadline):
             expected = int(length) if length is not None else None
             if expected is not None and not 0 < expected <= MAX_BYTES:
                 raise ProviderError("size_limit")
+            started=time.monotonic()
+            last=0
+            progress.update(target,{"stage":"downloading","bytes_done":0,"file_bytes":0,"file_total":expected or 0})
             with target.open("xb") as out:
                 while True:
                     check()
@@ -158,6 +161,10 @@ def fetch_one(url, target, hosts, check, deadline):
                     if total > MAX_BYTES:
                         raise ProviderError("size_limit")
                     out.write(chunk)
+                    now=time.monotonic()
+                    if now-last>=1:
+                        progress.update(target,{"stage":"downloading","bytes_done":total,"file_bytes":total,"file_total":expected or 0,"rate":int(total/max(.001,now-started))})
+                        last=now
                 if not total or (expected is not None and expected != total):
                     raise ProviderError("incomplete_file")
                 out.flush()
@@ -319,6 +326,7 @@ class Worker:
             if self.stop.is_set() or queue.get(self.db,jid)["status"]!="running":
                 raise Interrupted()
 
+        progress.begin(part)
         try:
             part.unlink(missing_ok=True)
             final.unlink(missing_ok=True)
@@ -334,6 +342,7 @@ class Worker:
                 if job["format"] not in FORMATS:
                     raise ProviderError("unsupported_format")
                 size = self.fetcher(job["source_url"],part,self.hosts,check)
+            progress.update(part,{"stage":"validating","bytes_done":size})
             if job["format"] in prepare_audio.FORMATS:
                 prepare_audio.validate(part,job["format"],check)
                 details=prepare_audio.read_tags(part,job["format"])
@@ -353,5 +362,6 @@ class Worker:
             LOG.exception("Direct job failed")
             queue.finish(self.db,jid,"failed",error="transfer_failed")
         finally:
+            progress.end(part)
             part.unlink(missing_ok=True)
         return True

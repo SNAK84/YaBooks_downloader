@@ -939,8 +939,10 @@ class ServerTests(unittest.TestCase):
             client.client.headers={"auth-token":"synthetic"}
             client.api_get=AsyncMock(return_value={"tracks":[{"number":1,"title":"Chapter","offline":{"max_bit_rate":{"url":"https://audio.bookmate.ru/chapter.m3u8?sig=x"}}}]})
             calls=[]
-            def fetch(link,path,token,limit):
+            def fetch(link,path,token,limit,on_bytes=None):
                 calls.append(link)
+                if on_bytes:
+                    on_bytes(9,9)
                 path.write_bytes(b"synthetic")
                 return 9
             with patch.object(yandex,"fetch_audio_file",side_effect=fetch),patch.object(prepare_audio,"render") as render:
@@ -1021,3 +1023,53 @@ class ServerTests(unittest.TestCase):
                     yandex.fetch_audio_file("https://cdn.example.invalid/chapter.m4a",root/"blocked","secret",100)
             self.assertFalse((root/"blocked").exists())
             self.assertNotIn("auth-token",conn.request.call_args.kwargs["headers"])
+
+
+    def test_live_progress_snapshots_and_queue_counts(self):
+        from server import progress,queue
+        from server.app import initialize
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            db=root/"yabooks.sqlite3"
+            initialize(db)
+            job=queue.create(db,"https://example.org/a","Book","epub","direct")
+            queue.claim(db)
+            part=root/"results"/(job["id"]+".part")
+            progress.begin(part)
+            try:
+                reporter=progress.Reporter(root/"progress.json")
+                reporter("downloading",chapters_done=2,chapters_total=138,chapter=3,file_bytes=100,file_total=200,bytes_done=500,rate=50,url="secret")
+                event=progress.read_event(root/"progress.json")
+                self.assertEqual(event["chapters_done"],2)
+                self.assertNotIn("url",event)
+                progress.update(part,event)
+                view=queue.list_jobs(db,None,25,0,"active")
+                self.assertEqual(view["items"][0]["progress"],event)
+                self.assertEqual(view["counts"]["running"],1)
+                reporter("processing",chapters_done=4,chapters_total=138)
+                progress.update(part,progress.read_event(root/"progress.json"))
+                self.assertEqual(queue.list_jobs(db,None,25,0)["items"][0]["progress"]["stage"],"processing")
+                queue.finish(db,job["id"],"completed",123)
+                history=queue.list_jobs(db,None,25,0,"history")
+                self.assertNotIn("progress",history["items"][0])
+                self.assertEqual(history["counts"]["completed"],1)
+            finally:
+                progress.end(part)
+
+    def test_audio_render_reports_processing_and_packaging(self):
+        from unittest.mock import Mock,patch
+        from server import prepare_audio
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/"source.m4a"
+            source.write_bytes(b"test")
+            target=root/"output.zip"
+            report=Mock()
+            def fake_run(args,*a,**kw):
+                Path(args[-1]).write_bytes(b"test")
+            with patch.object(prepare_audio,"probe",return_value=({"codec_name":"aac"},1.0,{})),patch.object(prepare_audio,"run",side_effect=fake_run):
+                prepare_audio.render([(1,"Chapter",source)],{"title":"Test"},"https://example.org","m4a",target,report=report)
+            self.assertEqual(report.call_args_list[0].args,("processing",))
+            self.assertEqual(report.call_args_list[0].kwargs["chapters_done"],0)
+            self.assertEqual(report.call_args_list[-1].args,("packaging",))
+            self.assertEqual(report.call_args_list[-1].kwargs["chapters_done"],1)
