@@ -17,7 +17,7 @@ from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
 VERSION = "2.0.0-alpha.16.1"
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 def connect(path: Path):
@@ -29,7 +29,7 @@ def initialize(path: Path) -> None:
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION):
+        if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, SCHEMA_VERSION):
             raise RuntimeError("Unsupported database schema")
         db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", ("instance_id", str(uuid4())))
@@ -38,7 +38,7 @@ def initialize(path: Path) -> None:
         opds.seed_catalogs(db)
         profiles.seed(db)
         integration.migrate(db)
-        db.execute("PRAGMA user_version = 8")
+        db.execute("PRAGMA user_version = 9")
 
 
 def readiness(path: Path) -> bool:
@@ -107,6 +107,22 @@ class NewJob(BaseModel):
             return urlunsplit(("https", url.netloc.lower(), url.path or "/", url.query, ""))
         except (ValueError, engine.ProviderError):
             raise ValueError("Invalid or disallowed HTTPS URL parameters") from None
+
+
+class ConvertAudio(BaseModel):
+    format: Literal["m4a","mp3","m4b"]
+    audio_bitrate: Literal[0,64,96,128,160,192,256,320] = 0
+    audio_vbr: Literal["off","highest","high","balanced","compact","smallest"] = "off"
+
+    @model_validator(mode="after")
+    def check_options(self):
+        if self.audio_bitrate and self.audio_vbr!="off":
+            raise ValueError("Choose fixed bitrate or VBR")
+        return self
+
+
+class DeleteJob(BaseModel):
+    confirm: Literal[True]
 
 
 def page(body):
@@ -302,6 +318,18 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         require(request)
         from server import progress
         return progress.attach(db_path,queue.get(db_path, job_id))
+
+    @app.post("/api/v1/downloads/{job_id}/audio-convert",status_code=201)
+    def audio_convert(request: Request,job_id: str,body: ConvertAudio):
+        require(request)
+        require_json(request)
+        return queue.create_local(db_path,job_id,body.format,body.audio_bitrate,body.audio_vbr)
+
+    @app.post("/api/v1/downloads/{job_id}/remove")
+    def remove_job(request: Request,job_id: str,body: DeleteJob):
+        require(request)
+        require_json(request)
+        return queue.delete_finished(db_path,job_id)
 
     @app.post("/api/v1/downloads/{job_id}/{action}")
     def change_job(request: Request, job_id: str, action: Literal["pause", "resume", "cancel", "retry"]):

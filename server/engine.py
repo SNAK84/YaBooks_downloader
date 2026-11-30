@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit, parse_qsl, urljoin
-from server import queue, metadata, yandex, prepare_audio, progress
+from server import queue, metadata, yandex, prepare_audio, progress, audio_assets
 
 LOG = logging.getLogger(__name__)
 MAX_BYTES = 100 * 1024 * 1024
@@ -296,8 +296,7 @@ class Worker:
     def start(self):
         self.results.mkdir(mode=0o700,exist_ok=True)
         queue.recover(self.db)
-        if self.hosts or yandex.enabled():
-            self.thread.start()
+        self.thread.start()
 
     def close(self):
         self.stop.set()
@@ -314,8 +313,8 @@ class Worker:
                 self.stop.wait(3)
 
     def run_once(self):
-        providers = ('direct',) + (('yandex',) if yandex.enabled() else ())
-        job = queue.claim(self.db,providers)
+        providers = (('direct',) if self.hosts else ()) + (('yandex',) if yandex.enabled() else ())
+        job = queue.claim(self.db,providers,include_local=True)
         if not job:
             return False
         jid = job["id"]
@@ -330,7 +329,13 @@ class Worker:
         try:
             part.unlink(missing_ok=True)
             final.unlink(missing_ok=True)
-            if job["provider"]=="yandex":
+            if job.get("source_job_id"):
+                parent=queue.get(self.db,job["source_job_id"])
+                source=self.results/(parent["id"]+"."+metadata.artifact_suffix(parent["format"]))
+                if parent["status"]!="completed" or not source.is_file() or source.is_symlink() or source.stat().st_size!=parent["size_bytes"]:
+                    raise prepare_audio.AudioError("audio_invalid_input")
+                size=audio_assets.process(source,parent["format"],part,job["format"],job["audio_bitrate"],job["audio_vbr"],check)
+            elif job["provider"]=="yandex":
                 if not yandex.accepts_format(job["source_url"],job["format"]):
                     raise ProviderError("unsupported_format")
                 if job["format"] in prepare_audio.FORMATS:

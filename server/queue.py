@@ -1,8 +1,10 @@
 """Persistent queue; no external network or file operations."""
 import sqlite3
+import os
+from pathlib import Path
 import time
 from contextlib import closing
-from uuid import uuid4
+from uuid import uuid4, UUID
 
 from fastapi import HTTPException
 from server import progress
@@ -32,7 +34,7 @@ def migrate(db):
     for column in ("book_title", "authors", "series", "series_index"):
         if column not in cols:
             db.execute("ALTER TABLE jobs ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''")
-    for column,definition in (("audio_quality","TEXT NOT NULL DEFAULT 'max'"),("audio_bitrate","INTEGER NOT NULL DEFAULT 0"),("batch_id","TEXT NOT NULL DEFAULT ''"),("audio_vbr","TEXT NOT NULL DEFAULT 'off'")):
+    for column,definition in (("audio_quality","TEXT NOT NULL DEFAULT 'max'"),("audio_bitrate","INTEGER NOT NULL DEFAULT 0"),("batch_id","TEXT NOT NULL DEFAULT ''"),("audio_vbr","TEXT NOT NULL DEFAULT 'off'"),("source_job_id","TEXT NOT NULL DEFAULT ''")):
         if column not in cols:
             db.execute("ALTER TABLE jobs ADD COLUMN "+column+" "+definition)
     if upgrade:
@@ -121,13 +123,14 @@ def recover(path):
         db.execute("UPDATE jobs SET status='queued', updated_at=? WHERE status='running'", (int(time.time()),))
 
 
-def claim(path, providers=("direct",)):
+def claim(path, providers=("direct",),include_local=False):
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        if not providers:
+        if not providers and not include_local:
             return None
-        marks = ",".join("?" for _ in providers)
-        row = db.execute("SELECT * FROM jobs WHERE status='queued' AND provider IN ("+marks+") ORDER BY created_at,rowid LIMIT 1",providers).fetchone()
+        marks = ",".join("?" for _ in providers) or "NULL"
+        local=" OR (provider='pending' AND source_job_id<>'')" if include_local else ""
+        row = db.execute("SELECT * FROM jobs WHERE status='queued' AND (provider IN ("+marks+")"+local+") ORDER BY created_at,rowid LIMIT 1",providers).fetchone()
         if not row:
             return None
         db.execute("UPDATE jobs SET status='running',updated_at=? WHERE id=?", (int(time.time()),row["id"]))
@@ -153,3 +156,78 @@ def completed_epubs(path, after, limit):
     with closing(connect(path)) as db:
         rows = db.execute("SELECT * FROM jobs WHERE status='completed' AND format='epub' AND id>? ORDER BY id LIMIT ?", (after,limit)).fetchall()
         return [dict(row) for row in rows]
+
+
+def safe_id(value):
+    try:
+        if str(UUID(value))==value:
+            return value
+    except (ValueError,TypeError):
+        pass
+    raise HTTPException(422,"Invalid job ID")
+
+
+def create_local(path, parent, mode, bitrate, vbr):
+    from server import metadata
+    safe_id(parent)
+    now=int(time.time())
+    jid=str(uuid4())
+    try:
+        with closing(connect(path)) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT * FROM jobs WHERE id=?",(parent,)).fetchone()
+            if not row or row["status"]!="completed" or row["format"] not in ("mp3","m4a"):
+                raise HTTPException(409,"Completed chapter archive required")
+            source=path.parent/"results"/(row["id"]+"."+metadata.artifact_suffix(row["format"]))
+            if not source.is_file() or source.is_symlink() or source.stat().st_size!=row["size_bytes"]:
+                raise HTTPException(409,"Source file unavailable")
+            db.execute("INSERT INTO jobs(id,source_url,title,format,status,created_at,updated_at,provider,audio_quality,audio_bitrate,audio_vbr,source_job_id,book_title,authors,series,series_index) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (jid,row["source_url"],row["title"],mode,"queued",now,now,"pending",row["audio_quality"],bitrate,vbr,parent,row["book_title"],row["authors"],row["series"],row["series_index"]))
+            return dict(db.execute("SELECT * FROM jobs WHERE id=?",(jid,)).fetchone())
+    except sqlite3.IntegrityError:
+        raise HTTPException(409,"Active job already exists") from None
+
+
+def delete_finished(path,jid):
+    from server import metadata
+    safe_id(jid)
+    staged=None
+    source=None
+    try:
+        with closing(connect(path)) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT * FROM jobs WHERE id=?",(jid,)).fetchone()
+            if row is None:
+                raise HTTPException(404,"Job not found")
+            if row["status"] not in ("completed","failed","canceled"):
+                raise HTTPException(409,"Only finished jobs can be deleted")
+            if db.execute("SELECT 1 FROM jobs WHERE source_job_id=? AND status IN ('queued','running','paused','failed')",(jid,)).fetchone():
+                raise HTTPException(409,"File is needed by a conversion job")
+            if row["status"]=="completed":
+                source=path.parent/"results"/(jid+"."+metadata.artifact_suffix(row["format"]))
+                if source.is_symlink():
+                    raise HTTPException(409,"Unexpected file type")
+                if source.exists():
+                    if not source.is_file():
+                        raise HTTPException(409,"Unexpected file type")
+                    staged=source.with_name(".deleted-"+str(uuid4()))
+                    os.rename(source,staged)
+            db.execute("DELETE FROM exports WHERE job_id=?",(jid,))
+            db.execute("DELETE FROM integration_jobs WHERE job_id=?",(jid,))
+            db.execute("DELETE FROM jobs WHERE id=?",(jid,))
+    except Exception:
+        if staged is not None and staged.exists():
+            os.rename(staged,source)
+        raise
+    cleanup_pending=False
+    if staged is not None:
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            cleanup_pending=True
+    for p in (path.parent/"covers").glob(jid+"-*.jpg"):
+        try:
+            p.unlink()
+        except OSError:
+            cleanup_pending=True
+    return {"deleted":True,"cleanup_pending":cleanup_pending}

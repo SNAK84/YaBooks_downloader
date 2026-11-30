@@ -1175,7 +1175,7 @@ class ServerTests(unittest.TestCase):
                 conn.execute("ALTER TABLE jobs DROP COLUMN audio_vbr")
                 conn.execute("PRAGMA user_version=7")
             initialize(db)
-            self.assertEqual(SCHEMA_VERSION,8)
+            self.assertEqual(SCHEMA_VERSION,9)
             self.assertEqual(queue.get(db,old["id"])["audio_bitrate"],96)
             self.assertEqual(queue.get(db,old["id"])["audio_vbr"],"off")
             data={"source_url":"https://books.yandex.ru/audiobooks/sample123","format":"m4a","provider":"yandex","audio_vbr":"high"}
@@ -1206,3 +1206,49 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(info["chapters"],1)
                 self.assertEqual(info["codecs"],["aac"])
                 self.assertGreater(info["average_kbps"],0)
+
+
+    def test_local_audio_conversion_preserves_source(self):
+        import hashlib
+        from server import prepare_audio as audio,audio_assets
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            src=root/"source.m4a"
+            audio.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","sine=frequency=440:duration=1.2","-c:a","aac",str(src)])
+            original=root/"original.zip"
+            audio.render([(1,"Chapter",src)],{"title":"Test","authors":["Author"]},"https://example.org","m4a",original)
+            digest=hashlib.sha256(original.read_bytes()).digest()
+            target=root/"converted.zip"
+            audio_assets.convert(original,"m4a",target,"mp3",0,"balanced")
+            self.assertEqual(audio_assets.inspect(target,"mp3")["codecs"],["mp3"])
+            self.assertEqual(audio.read_tags(target,"mp3")["book_title"],"Test")
+            self.assertEqual(hashlib.sha256(original.read_bytes()).digest(),digest)
+
+    def test_local_job_and_delete_guard(self):
+        from server import queue
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            db=root/"yabooks.sqlite3"
+            with patch("server.engine.Worker.start"),TestClient(create_app(root)) as client:
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                job=queue.create(db,"https://example.org/audio","Test","m4a","direct")
+                queue.claim(db)
+                queue.finish(db,job["id"],"completed",4)
+                (root/"results").mkdir()
+                path=root/"results"/(job["id"]+".zip")
+                path.write_bytes(b"test")
+                url="/api/v1/downloads/"+job["id"]
+                response=client.post(url+"/audio-convert",json={"format":"mp3","audio_vbr":"balanced"})
+                self.assertEqual(response.status_code,201)
+                new=response.json()
+                self.assertEqual(new["source_job_id"],job["id"])
+                self.assertEqual(client.post(url+"/remove",json={"confirm":True}).status_code,409)
+                self.assertTrue(path.exists())
+                queue.transition(db,new["id"],"cancel")
+                self.assertEqual(client.post(url+"/remove",json={"confirm":False}).status_code,422)
+                self.assertEqual(client.post(url+"/remove",json={"confirm":True},headers={"sec-fetch-site":"cross-site"}).status_code,403)
+                self.assertEqual(client.post(url+"/remove",json={"confirm":True}).status_code,200)
+                self.assertFalse(path.exists())
+                self.assertEqual(client.get(url).status_code,404)
