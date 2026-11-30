@@ -1,6 +1,6 @@
 services:
   yabooks:
-    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.5.3
+    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.6
     container_name: yabooks-downloader
     restart: unless-stopped
     user: "568:568"

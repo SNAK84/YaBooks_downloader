@@ -11,7 +11,7 @@ import time
 import zipfile
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit, parse_qsl, urljoin
-from server import queue
+from server import queue, metadata
 
 LOG = logging.getLogger(__name__)
 MAX_BYTES = 100 * 1024 * 1024
@@ -257,8 +257,10 @@ class Worker:
             size = self.fetcher(job["source_url"],part,self.hosts,check)
             validate(part,job["format"],check)
             check()
+            details = metadata.read_epub(part) if job["format"]=="epub" else None
+            check()
             os.replace(part,final)
-            queue.finish(self.db,jid,"completed",size)
+            queue.finish(self.db,jid,"completed",size,metadata=details)
         except Interrupted:
             queue.finish(self.db,jid,"queued")
         except ProviderError as exc:

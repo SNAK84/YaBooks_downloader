@@ -405,3 +405,46 @@ class ServerTests(unittest.TestCase):
             response.read.side_effect=TimeoutError()
             with self.assertRaisesRegex(engine.ProviderError,"^catalog_read_timeout$"):
                 opds.fetch_feed_once(url)
+
+
+    def test_epub_metadata_and_existing_file(self):
+        import zipfile
+        from server import metadata, queue
+        from server.app import initialize
+        from urllib.parse import unquote
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            with TestClient(create_app(path)) as client:
+                db=path/"yabooks.sqlite3"
+                job=queue.create(db,"https://example.org/sample.epub","Original","epub","direct")
+                queue.claim(db)
+                target=path/"results"/(job["id"]+".epub")
+                with zipfile.ZipFile(target,"w") as z:
+                    z.writestr("META-INF/container.xml",'<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>')
+                    z.writestr("OPS/book.opf",'<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Книга</dc:title><dc:creator>Автор</dc:creator><meta name="calibre:series" content="Цикл"/><meta name="calibre:series_index" content="1.5"/></metadata></package>')
+                queue.finish(db,job["id"],"completed",target.stat().st_size)
+                original=target.read_bytes()
+                data=metadata.read_epub(target)
+                self.assertEqual(data,{"book_title":"Книга","authors":"Автор","series":"Цикл","series_index":"1.5"})
+                url="/api/v1/downloads/"+job["id"]
+                self.assertEqual(client.post(url+"/metadata/refresh",json={}).status_code,401)
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                res=client.post(url+"/metadata/refresh",json={})
+                self.assertEqual(res.status_code,200)
+                self.assertEqual(res.json()["book_title"],"Книга")
+                response=client.get(url+"/file")
+                self.assertEqual(response.content,original)
+                self.assertIn("Автор - Книга.epub",unquote(response.headers["content-disposition"]))
+                self.assertEqual(target.read_bytes(),original)
+                self.assertNotIn("/",metadata.attachment_name({**job,"book_title":"../../evil","authors":""}))
+                self.assertEqual(metadata.attachment_name({**job,"book_title":"CON","authors":""}),job["id"]+".epub")
+
+    def test_metadata_invalid_xml_is_optional(self):
+        import zipfile
+        from server import metadata
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"bad.epub"
+            with zipfile.ZipFile(path,"w") as z:
+                z.writestr("META-INF/container.xml",'<!DOCTYPE container [<!ENTITY x "bad">]><container>&x;</container>')
+            self.assertFalse(any(metadata.read_epub(path).values()))

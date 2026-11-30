@@ -25,6 +25,10 @@ def migrate(db):
         db.execute("INSERT INTO jobs(id,source_url,title,format,status,created_at,updated_at) SELECT id,source_url,title,format,status,created_at,updated_at FROM jobs_legacy")
         db.execute("DROP TABLE jobs_legacy")
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS jobs_active_unique ON jobs(source_url,format) WHERE status IN ('queued','paused','running')")
+    cols = {r[1] for r in db.execute("PRAGMA table_info(jobs)")}
+    for column in ("book_title", "authors", "series", "series_index"):
+        if column not in cols:
+            db.execute("ALTER TABLE jobs ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''")
 
 
 def connect(path):
@@ -96,6 +100,16 @@ def claim(path):
         return dict(row)
 
 
-def finish(path, job_id, status, size=0, error=""):
+def finish(path, job_id, status, size=0, error="", metadata=None):
     with closing(connect(path)) as db, db:
         db.execute("UPDATE jobs SET status=?,size_bytes=?,error=?,updated_at=? WHERE id=? AND status='running'", (status,size,error,int(time.time()),job_id))
+        if status == "completed" and metadata:
+            db.execute("UPDATE jobs SET book_title=?,authors=?,series=?,series_index=? WHERE id=? AND status='completed'",
+                       tuple(metadata[k] for k in ("book_title","authors","series","series_index"))+(job_id,))
+
+
+def update_metadata(path, job_id, metadata):
+    with closing(connect(path)) as db, db:
+        db.execute("UPDATE jobs SET book_title=?,authors=?,series=?,series_index=? WHERE id=? AND status='completed'",
+                   tuple(metadata[k] for k in ("book_title","authors","series","series_index"))+(job_id,))
+    return get(path,job_id)
