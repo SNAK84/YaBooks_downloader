@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 def migrate(db):
     cols = {r[1] for r in db.execute("PRAGMA table_info(jobs)")}
+    original_cols = cols.copy()
     legacy = bool(cols) and "provider" not in cols
     definition = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone()
     upgrade = bool(cols) and not legacy and "'yandex'" not in definition[0]
@@ -32,7 +33,7 @@ def migrate(db):
             db.execute("ALTER TABLE jobs ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''")
     if upgrade:
         fields = ["id","source_url","title","format","status","created_at","updated_at","provider","size_bytes","error","book_title","authors","series","series_index"]
-        fields = ",".join(f for f in fields if f in cols)
+        fields = ",".join(f for f in fields if f in original_cols)
         db.execute("INSERT INTO jobs("+fields+") SELECT "+fields+" FROM jobs_legacy")
     if legacy or upgrade:
         db.execute("DROP TABLE jobs_legacy")
