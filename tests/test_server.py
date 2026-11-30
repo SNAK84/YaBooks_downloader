@@ -284,3 +284,38 @@ class ServerTests(unittest.TestCase):
                 with self.assertRaisesRegex(engine.ProviderError,"^redirect_limit$"):
                     engine.fetch(start,Path(tmp)/"limit",hosts,lambda:None)
                 self.assertEqual(factory.call_count,engine.MAX_REDIRECTS+1)
+
+
+    def test_opds_parse_and_search(self):
+        from server import opds
+        from unittest.mock import patch
+        import json
+        hosts={"example.org"}
+        atom=b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Public domain sample</title><author><name>Author</name></author><link rel="http://opds-spec.org/acquisition/open-access" type="application/epub+zip" href="/sample.epub"/><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="https://blocked.example/a.epub"/></entry></feed>"""
+        result=opds.parse_feed(atom,"https://example.org/opds",hosts)
+        self.assertEqual(result["protocol"],"OPDS 1.x")
+        self.assertEqual(result["items"][0]["authors"],"Author")
+        self.assertEqual(result["items"][0]["files"],[{"format":"epub","url":"https://example.org/sample.epub"}])
+        feed={"publications":[{"metadata":{"title":"Example","author":[{"name":"Author"}]},"links":[{"rel":["http://opds-spec.org/acquisition/open-access"],"type":"application/epub+zip","href":"/book.epub"}]}]}
+        self.assertEqual(opds.parse_feed(json.dumps(feed).encode(),"https://example.org/opds",hosts)["protocol"],"OPDS 2.0")
+        with self.assertRaisesRegex(Exception,"invalid_catalog_feed"):
+            opds.parse_feed(b'<!DOCTYPE feed [<!ENTITY x "bad">]><feed>&x;</feed>',"https://example.org",hosts)
+        config=[{"id":"test","name":"Test","url":"https://example.org/opds","search_template":"https://example.org/search?q={searchTerms}"}]
+        with patch.dict("os.environ",{"YABOOKS_OPDS_CATALOGS":json.dumps(config)}):
+            cat=opds.catalogs()["test"]
+            called=[]
+            def fake(url):
+                called.append(url)
+                return atom
+            opds.browse(cat,"a & b",hosts,fake)
+            self.assertEqual(called,["https://example.org/search?q=a%20%26%20b"])
+            with tempfile.TemporaryDirectory() as tmp:
+                path=Path(tmp)
+                with TestClient(create_app(path)) as client:
+                    self.assertEqual(client.get("/api/v1/catalogs").status_code,401)
+                    set_password(path/"yabooks.sqlite3",PASSWORD)
+                    client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                    self.assertEqual(client.get("/api/v1/catalogs").json()["items"][0]["id"],"test")
+                    with patch("server.opds.browse",return_value=result):
+                        self.assertEqual(client.get("/api/v1/catalogs/test/books?q=example").status_code,200)
+                    self.assertEqual(client.get("/api/v1/catalogs/missing/books").status_code,404)
