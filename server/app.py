@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from server import auth, queue, engine, opds, metadata, covers, profiles, integration, yandex
+from server import auth, queue, engine, opds, metadata, covers, profiles, integration, yandex, yandex_oauth
 from server.dashboard import DASHBOARD
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -16,7 +16,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.18.4"
+VERSION = "2.0.0-alpha.19"
 SCHEMA_VERSION = 9
 
 
@@ -209,12 +209,13 @@ body:has(.workspace)>small{font-size:12px}
  .workspace .profilecard summary{overflow-wrap:anywhere}.workspace .profilecard summary strong{margin-right:12px}.workspace .profilecard summary small{display:block;margin-left:17px;margin-top:3px;opacity:.75}.workspace .profilecard .widefield{grid-column:1/-1}.workspace .profilecard .fieldgrid{margin-top:10px}.workspace .profilecard input:not([type=checkbox]){display:block;width:100%;margin-top:5px}.workspace .subtle{font-size:.85rem;color:var(--accent);border:0;background:transparent}
 @media(max-width:740px){.workspace .layout{display:block}.workspace nav .navlabel{display:none}.workspace nav button{flex:1 1 135px}.workspace #jobs .jobcard{grid-template-columns:64px minmax(0,1fr);gap:10px;padding:10px}.workspace .jobart{width:64px;height:86px}.workspace .inputrow button{width:100%}.workspace .stats{gap:5px}.workspace .stat{padding:8px}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.18.4 · UI-003</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.19 · AUTH-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
     db_path = (data_dir if data_dir is not None else Path(os.environ.get("YABOOKS_DATA_DIR", "/data"))) / "yabooks.sqlite3"
     secure = secure_cookie if secure_cookie is not None else os.environ.get("YABOOKS_SECURE_COOKIE", "0") == "1"
+    oauth_flow=yandex_oauth.DeviceFlow()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -267,6 +268,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         token, status = auth.login(db_path, credentials.username, credentials.password)
         if not token:
             return JSONResponse({"detail": "Too many attempts" if status == 429 else "Invalid credentials"}, status_code=status)
+        oauth_flow.cancel(request.cookies.get(COOKIE) or "")
         auth.revoke(db_path, request.cookies.get(COOKIE))
         response = JSONResponse({"username": "admin"})
         response.set_cookie(COOKIE, token, max_age=auth.SESSION_SECONDS, httponly=True,
@@ -392,6 +394,36 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         require(request)
         return {"enabled":yandex.enabled(),"configured":yandex.configured()}
 
+    @app.get("/api/v1/yandex/oauth/status")
+    def oauth_status(request: Request):
+        require(request)
+        return {"available":yandex_oauth.available()}
+
+    @app.post("/api/v1/yandex/oauth/start")
+    def oauth_start(request: Request):
+        require(request)
+        require_json(request)
+        try:
+            return oauth_flow.start(request.cookies.get(COOKIE))
+        except yandex.AdapterError as exc:
+            raise HTTPException(422,str(exc)) from None
+
+    @app.post("/api/v1/yandex/oauth/poll")
+    def oauth_poll(request: Request):
+        require(request)
+        require_json(request)
+        try:
+            return oauth_flow.poll(request.cookies.get(COOKIE))
+        except yandex.AdapterError as exc:
+            raise HTTPException(422,str(exc)) from None
+
+    @app.post("/api/v1/yandex/oauth/cancel")
+    def oauth_cancel(request: Request):
+        require(request)
+        require_json(request)
+        oauth_flow.cancel(request.cookies.get(COOKIE))
+        return {"status":"canceled"}
+
     @app.post("/api/v1/yandex/token")
     async def yandex_token(request: Request):
         require(request)
@@ -406,6 +438,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
             data=json.loads(body)
             if not isinstance(data,dict) or set(data)!={"token"}:
                 raise ValueError()
+            oauth_flow.cancel()
             yandex.save_token(data["token"])
         except (ValueError,UnicodeError):
             raise HTTPException(422,"yandex_invalid_token") from None
@@ -418,6 +451,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         require(request)
         require_json(request)
         try:
+            oauth_flow.cancel()
             yandex.remove_token()
         except yandex.AdapterError as exc:
             raise HTTPException(503,str(exc)) from None

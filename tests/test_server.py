@@ -1334,3 +1334,44 @@ class ServerTests(unittest.TestCase):
             self.assertIn("updateSummary",editor)
         self.assertIn("renderProfileEditor('custom-'+i)",DASHBOARD)
         self.assertIn("renderSettings(item)",DASHBOARD)
+
+
+    def test_oauth_device_flow_session_and_token_storage(self):
+        from unittest.mock import patch
+        from server import yandex,yandex_oauth
+        with tempfile.TemporaryDirectory() as tmp:
+            tokenfile=Path(tmp)/"secrets"/"yandex"/"token.txt"
+            reply={"device_code":"synthetic-device-secret","user_code":"ABC123","verification_url":"https://oauth.yandex.ru/device","expires_in":300,"interval":5}
+            flow=yandex_oauth.DeviceFlow()
+            with patch.dict("os.environ",{"YABOOKS_OAUTH_CLIENT_ID":"test-client","YABOOKS_OAUTH_CLIENT_SECRET":"test-secret","YABOOKS_YANDEX_ENABLED":"1"}),patch.object(yandex,"TOKEN",tokenfile),patch.object(yandex_oauth,"post",side_effect=[reply,{"error":"authorization_pending"},{"access_token":"synthetic-access-secret","token_type":"bearer"}]) as post,patch.object(yandex_oauth.time,"monotonic",return_value=100) as clock:
+                view=flow.start("session-a")
+                self.assertEqual(view["user_code"],"ABC123")
+                self.assertNotIn("device_code",view)
+                self.assertEqual(flow.poll("session-a")["status"],"pending")
+                with self.assertRaisesRegex(yandex.AdapterError,"oauth_no_attempt"):
+                    flow.poll("session-b")
+                self.assertEqual(post.call_count,1)
+                clock.return_value=106
+                self.assertEqual(flow.poll("session-a")["status"],"pending")
+                clock.return_value=112
+                self.assertEqual(flow.poll("session-a"),{"status":"completed"})
+                self.assertEqual(yandex.read_token(),"synthetic-access-secret")
+                self.assertEqual(tokenfile.stat().st_mode & 0o777,0o600)
+                with self.assertRaisesRegex(yandex.AdapterError,"oauth_no_attempt"):
+                    flow.poll("session-a")
+
+    def test_oauth_api_requires_local_session_and_json(self):
+        from unittest.mock import patch
+        from server import yandex_oauth
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with TestClient(create_app(root)) as client:
+                url="/api/v1/yandex/oauth/"
+                self.assertEqual(client.post(url+"start",json={}).status_code,401)
+                set_password(root/"yabooks.sqlite3",PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                with patch.object(yandex_oauth,"available",return_value=False):
+                    self.assertEqual(client.get(url+"status").json(),{"available":False})
+                    self.assertEqual(client.post(url+"start",json={}).status_code,422)
+                self.assertEqual(client.post(url+"start",json={},headers={"sec-fetch-site":"cross-site"}).status_code,403)
+                self.assertEqual(client.post(url+"cancel",json={}).json(),{"status":"canceled"})
