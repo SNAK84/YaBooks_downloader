@@ -1818,6 +1818,8 @@ class ServerTests(unittest.TestCase):
         first="https://audio.bookmate.ru/ab/audio/1/abcdefghijkl/"+("a"*191)+"/mnopqrstuvwx/0001.m4a?sig=old&bitrate=128"
         second=first.replace("a"*191,"b"*191).replace("sig=old","sig=new")
         self.assertEqual(key(first),key(second))
+        for length in (128, 188, 190, 191, 192, 256, 512):
+            self.assertEqual(key(first),key(second.replace("b"*191,"b"*length)))
         for changed in (second.replace("128","64"),second.replace("0001.m4a","0002.m4a"),
                         second.replace("abcdefghijkl","abcdefghijkz"),second.replace("mnopqrstuvwx","mnopqrstuvwy")):
             self.assertNotEqual(key(first),key(changed))
@@ -1825,7 +1827,8 @@ class ServerTests(unittest.TestCase):
         self.assertNotEqual(key(first),key(second,token="other"))
         self.assertNotEqual(key(first),key(second,quality="min"))
         for old,new in ((first.replace("audio.bookmate.ru","cdn.example.org"),second.replace("audio.bookmate.ru","cdn.example.org")),
-                        (first.replace("a"*191,"a"*190),second.replace("b"*191,"b"*190))):
+                        (first.replace("a"*191,"a"*127),second.replace("b"*191,"b"*127)),
+                        (first.replace("a"*191,"a"*513),second.replace("b"*191,"b"*513))):
             self.assertNotEqual(key(old),key(new))
         self.assertNotEqual(cache.previous_identity(url,"max","account",1,"Chapter",first),key(first))
 
@@ -1850,7 +1853,7 @@ class ServerTests(unittest.TestCase):
                 nonlocal attempt
                 attempt+=1
                 cache,work=resume_cache.prepare(target)
-                client.api_get.return_value={"tracks":[{"number":n,"title":str(n),"offline":{"max_bit_rate":{"url":f"https://audio.bookmate.ru/ab/audio/1/abcdefghijkl/{str(attempt)*191}/mnopqrstuvwx/{n:04d}.m3u8?sig={attempt}"}}} for n in (1,2,3)]}
+                client.api_get.return_value={"tracks":[{"number":n,"title":str(n),"offline":{"max_bit_rate":{"url":f"https://audio.bookmate.ru/ab/audio/1/abcdefghijkl/{str(attempt)*(188 if attempt==1 else 191)}/mnopqrstuvwx/{n:04d}.m3u8?sig={attempt}"}}} for n in (1,2,3)]}
                 def file_fetch(link,path,token,limit,on_bytes=None):
                     calls.append(link)
                     path.write_bytes(b"synthetic")
@@ -1872,6 +1875,16 @@ class ServerTests(unittest.TestCase):
                 part=storage.work_file(db,paused)
                 cache=resume_cache.cache_path(part)
                 self.assertTrue((cache/"chapters"/"1.json").is_file())
+                marker_before=(cache/"chapters"/"1.json").read_bytes()
+                inode_before=(cache/"chapters"/"1.m4a").stat().st_ino
+                # Simulate the persistent database/cache and a new process worker.
+                worker.close()
+                initialize(db)
+                queue.recover(db)
+                self.assertEqual(queue.get(db,j["id"])["status"],"paused")
+                self.assertEqual((cache/"chapters"/"1.json").read_bytes(),marker_before)
+                self.assertEqual((cache/"chapters"/"1.m4a").stat().st_ino,inode_before)
+                worker=engine.Worker(db,set())
                 queue.transition(db,j["id"],"resume")
                 self.assertTrue(worker.run_once())
                 self.assertEqual(queue.get(db,j["id"])["status"],"completed")

@@ -99,7 +99,11 @@ def identity(url,quality,token,n,title,link,variant=None):
     parts=p.path.split("/")
     if (p.scheme!="https" or p.hostname!="audio.bookmate.ru"
             or p.port not in (None,443)
-            or [len(s) for s in parts]!=[0,2,5,1,12,191,12,8]
+            or len(parts)!=8
+            or [len(s) for s in parts[:5]+parts[6:]]!=[0,2,5,1,12,12,8]
+            # The signed segment varies in both value and length (188/191
+            # observed on NAS). Bound the heuristic to this CDN/layout.
+            or not 128<=len(parts[5])<=512
             or not parts[-1].lower().endswith((".m4a",".mp3"))
             or variant not in ("export","direct","max_bit_rate","min_bit_rate")):
         return previous_identity(url,quality,token,n,title,link)
