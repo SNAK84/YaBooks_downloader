@@ -716,3 +716,41 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(client.post(endpoint+"/remove",json={}).json(),{"configured":False})
                     self.assertFalse(tokenfile.exists())
                     self.assertFalse(yandex.configured())
+
+
+    def test_yandex_validation_diagnostics(self):
+        import zipfile
+        from unittest.mock import patch, Mock
+        from server import engine, yandex, queue
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            malformed=root/"notzip"
+            malformed.write_bytes(b"<html>error</html>")
+            missing=root/"missing.epub"
+            with zipfile.ZipFile(missing,"w") as z:
+                z.writestr("chapter.xhtml","chapter")
+            protected=root/"protected.epub"
+            with zipfile.ZipFile(protected,"w") as z:
+                z.writestr("mimetype","application/epub+zip")
+                z.writestr("META-INF/container.xml","<container/>")
+                z.writestr("META-INF/encryption.xml","<encryption/>")
+            for file,code in [(malformed,"invalid_archive"),(missing,"invalid_epub"),(protected,"encrypted_epub_unsupported")]:
+                with self.assertRaisesRegex(engine.ProviderError,code):
+                    engine.validate(file,"epub",lambda:None)
+                rc=yandex.VALIDATION_EXIT[code]
+                self.assertEqual(yandex.EXIT_ERRORS[rc],code)
+                process=Mock()
+                process.poll.return_value=rc
+                process.returncode=rc
+                with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"configured",return_value=True),patch.object(yandex.subprocess,"Popen",return_value=process):
+                    target=root/"result.part"
+                    with self.assertRaisesRegex(yandex.AdapterError,code):
+                        yandex.fetch("https://books.yandex.ru/books/sample123",target,lambda:None)
+                    self.assertFalse(target.exists())
+            with TestClient(create_app(root)):
+                db=root/"yabooks.sqlite3"
+                job=queue.create(db,"https://books.yandex.ru/books/sample123","Sample","epub","yandex")
+                with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"fetch",side_effect=yandex.AdapterError("encrypted_epub_unsupported")):
+                    self.assertTrue(engine.Worker(db,set()).run_once())
+                self.assertEqual(queue.get(db,job["id"])["error"],"encrypted_epub_unsupported")
+                self.assertFalse((root/"results"/(job["id"]+".epub")).exists())

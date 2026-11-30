@@ -1,0 +1,3 @@
+# 2.0.0-alpha.12.1 — EPUB diagnostics
+
+The former generic yandex_invalid_file error obscured validation results in the child process. Fixed exit codes now carry only predefined error identifiers for invalid ZIP, invalid EPUB, encrypted EPUB/ZIP, unsafe archive, limits, empty file and rate limiting. No content, secrets or upstream response bodies are logged. Rejected temporary files are discarded; no protection removed and no validation relaxed. Retry the failed job to obtain the precise cause. Existing queue/history, settings and schema remain unchanged. Synthetic tests cover invalid ZIP, missing EPUB structure and protected EPUB. Real service outcome still unknown.

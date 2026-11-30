@@ -184,8 +184,10 @@ def validate(path, fmt, check):
                 raise ProviderError("archive_limit")
             for i in entries:
                 p = PurePosixPath(i.filename)
+                if i.flag_bits & 1:
+                    raise ProviderError("encrypted_archive_unsupported")
                 if (p.is_absolute() or ".." in p.parts or chr(92) in i.filename
-                        or ":" in i.filename or i.flag_bits & 1 or i.filename in names):
+                        or ":" in i.filename or i.filename in names):
                     raise ProviderError("unsafe_archive")
                 names.add(i.filename)
             if fmt == "epub":
@@ -270,6 +272,7 @@ class Worker:
         except Interrupted:
             queue.finish(self.db,jid,"queued")
         except (ProviderError,yandex.AdapterError) as exc:
+            LOG.info("Job %s rejected: %s",jid,str(exc))
             queue.finish(self.db,jid,"failed",error=str(exc))
         except Exception:
             LOG.exception("Direct job failed")

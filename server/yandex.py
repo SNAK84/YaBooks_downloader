@@ -19,6 +19,15 @@ SOURCE = Path("/legacy")
 TOKEN = Path(os.environ.get("YABOOKS_DATA_DIR","/data")) / "secrets" / "yandex" / "token.txt"
 MAX_BYTES = 100 * 1024 * 1024
 MAX_METADATA = 1024 * 1024
+# Only fixed error codes cross the child process boundary; never log response bodies.
+EXIT_ERRORS = {
+    2:"yandex_not_configured",3:"yandex_access_denied",4:"yandex_network_error",
+    5:"yandex_invalid_file",6:"yandex_http_redirect",7:"invalid_archive",
+    8:"invalid_epub",9:"encrypted_epub_unsupported",10:"unsafe_archive",
+    11:"archive_limit",12:"yandex_empty_file",13:"file_too_large",
+    14:"encrypted_archive_unsupported",15:"yandex_rate_limit",
+}
+VALIDATION_EXIT = {value:code for code,value in EXIT_ERRORS.items()}
 TOKEN_LOCK = threading.RLock()
 
 
@@ -176,9 +185,8 @@ def fetch(url, target, check):
                 if time.monotonic()>=deadline:
                     raise AdapterError("yandex_timeout")
                 time.sleep(.25)
-            codes={2:"yandex_not_configured",3:"yandex_access_denied",4:"yandex_network_error",5:"yandex_invalid_file",6:"yandex_http_redirect"}
             if proc.returncode:
-                raise AdapterError(codes.get(proc.returncode,"yandex_transfer_failed"))
+                raise AdapterError(EXIT_ERRORS.get(proc.returncode,"yandex_transfer_failed"))
             check()
             if not out.is_file() or out.is_symlink() or not 0 < out.stat().st_size <= MAX_BYTES:
                 raise AdapterError("yandex_invalid_file")
@@ -235,20 +243,22 @@ async def export_epub(url, target):
                 async for chunk in response.aiter_bytes(65536):
                     total+=len(chunk)
                     if total>MAX_BYTES:
-                        return 5
+                        return 13
                     f.write(chunk)
                 f.flush()
                 os.fsync(f.fileno())
         if not total:
-            return 5
+            return 12
         engine.validate(target,"epub",lambda:None)
         return 0
     except httpx.HTTPStatusError as exc:
         if 300<=exc.response.status_code<400:
             return 6
+        if exc.response.status_code==429:
+            return 15
         return 3 if exc.response.status_code in (401,403,404) else 4
-    except engine.ProviderError:
-        return 5
+    except engine.ProviderError as exc:
+        return VALIDATION_EXIT.get(str(exc),5)
     except Exception:
         return 4
     finally:
