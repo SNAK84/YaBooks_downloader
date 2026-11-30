@@ -16,7 +16,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.16.1"
+VERSION = "2.0.0-alpha.17"
 SCHEMA_VERSION = 9
 
 
@@ -159,7 +159,7 @@ body:has(.workspace)>section{padding:0;border:0}
 .workspace strong,.workspace small{overflow-wrap:anywhere}
 @media(max-width:740px){body:has(.workspace){margin:12px auto;padding:0 12px}.workspace .layout{display:block}.workspace nav{position:static;display:flex;flex-wrap:wrap;margin-bottom:12px}.workspace nav button{flex:1 1 100px;text-align:center}.workspace section,.workspace .panel{padding:12px}.workspace #jobs img{max-width:80px!important}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.16.1 · YANDEX-004 · качество аудио</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.17 · UI-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -459,6 +459,17 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
                 skipped += 1
         return {"updated": updated, "skipped": skipped,
                 "next": rows[-1]["id"] if len(rows) == 25 else None}
+
+    @app.get("/api/v1/settings/audio-profiles")
+    def audio_profiles(request: Request):
+        require(request)
+        return profiles.load_audio(db_path)
+
+    @app.post("/api/v1/settings/audio-profiles")
+    def set_audio_profiles(request: Request,body: profiles.AudioSettings):
+        require(request)
+        require_json(request)
+        return profiles.save_audio(db_path,body)
 
     @app.get("/api/v1/profiles")
     def list_profiles(request: Request):

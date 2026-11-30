@@ -1252,3 +1252,20 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(client.post(url+"/remove",json={"confirm":True}).status_code,200)
                 self.assertFalse(path.exists())
                 self.assertEqual(client.get(url).status_code,404)
+
+
+    def test_audio_profiles_persist(self):
+        from server import profiles
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            db=root/"yabooks.sqlite3"
+            with TestClient(create_app(root)) as client:
+                self.assertEqual(client.get("/api/v1/settings/audio-profiles").status_code,401)
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                items=client.get("/api/v1/settings/audio-profiles").json()["items"]
+                self.assertEqual(len(items),3)
+                self.assertEqual(client.post("/api/v1/settings/audio-profiles",json={"items":[{**items[1],"audio_bitrate":96}]}).status_code,422)
+                self.assertEqual(client.post("/api/v1/settings/audio-profiles",json={"items":items[:1]},headers={"sec-fetch-site":"cross-site"}).status_code,403)
+                self.assertEqual(client.post("/api/v1/settings/audio-profiles",json={"items":items[:1]}).status_code,200)
+                self.assertEqual(len(profiles.load_audio(db).items),1)

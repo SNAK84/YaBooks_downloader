@@ -46,3 +46,45 @@ def save(path, settings):
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
         db.execute("INSERT OR REPLACE INTO metadata VALUES (?,?)", ("download_profiles", settings.model_dump_json()))
     return settings
+
+
+class AudioProfile(BaseModel):
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,40}$")
+    name: str = Field(min_length=1,max_length=100)
+    format: Literal["m4a","mp3","m4b"] = "m4a"
+    audio_quality: Literal["max","min"] = "max"
+    audio_bitrate: Literal[0,64,96,128,160,192,256,320] = 0
+    audio_vbr: Literal["off","highest","high","balanced","compact","smallest"] = "off"
+
+    @model_validator(mode="after")
+    def check_options(self):
+        self.name=self.name.strip()
+        if not self.name or (self.audio_bitrate and self.audio_vbr!="off"):
+            raise ValueError("Invalid audio profile")
+        return self
+
+
+class AudioSettings(BaseModel):
+    items: list[AudioProfile] = Field(max_length=30)
+
+    @model_validator(mode="after")
+    def unique(self):
+        if len({p.id for p in self.items})!=len(self.items) or len({p.name.casefold() for p in self.items})!=len(self.items):
+            raise ValueError("Duplicate audio profile")
+        return self
+
+
+def load_audio(path):
+    with closing(sqlite3.connect(path,timeout=5)) as db:
+        row=db.execute("SELECT value FROM metadata WHERE key='audio_profiles'").fetchone()
+    if row:
+        return AudioSettings.model_validate_json(row[0])
+    return AudioSettings(items=[AudioProfile(id="original",name="M4A — исходное качество"),
+                                AudioProfile(id="mp3-vbr",name="MP3 — сбалансированный VBR",format="mp3",audio_vbr="balanced"),
+                                AudioProfile(id="compact",name="M4A — компактный VBR",audio_vbr="compact")])
+
+
+def save_audio(path,settings):
+    with closing(sqlite3.connect(path,timeout=5)) as db,db:
+        db.execute("INSERT OR REPLACE INTO metadata VALUES (?,?)",("audio_profiles",settings.model_dump_json()))
+    return settings
