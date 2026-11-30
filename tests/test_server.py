@@ -913,14 +913,15 @@ class ServerTests(unittest.TestCase):
 
     def test_audio_offline_chapter_selection(self):
         from server import yandex
-        base="https://audio.bookmate.yandex.net/"
+        base="https://audio.bookmate.ru/"
         def track(number,maximum=None,minimum=None,**extra):
             return {"number":number,"offline":{"max_bit_rate":{"url":maximum},"min_bit_rate":{"url":minimum}},**extra}
         playlist={"tracks":[track(2,minimum=base+"two.m3u8?sig=x"),track(1,base+"one.m3u8?sig=.m3u8",base+"low.m3u8")]}
         self.assertEqual(yandex.playlist_files(playlist,500),[(1,"",base+"one.m4a?sig=.m3u8"),(2,"",base+"two.m4a?sig=x")])
+        self.assertEqual(yandex.playlist_files({"tracks":[track(1,"https://cdn.example.invalid/audio.m3u8")]},500),[(1,"","https://cdn.example.invalid/audio.m4a")])
         for entry,code in [(track(1,base+"one.m3u8",drm=True),"audio_access_denied"),
                            (track(1,base+"one.m3u8",download={"allowed":False}),"audio_access_denied"),
-                           (track(1,"https://example.invalid/audio.m3u8"),"audio_file_origin_unsupported"),
+                           (track(1,"http://example.invalid/audio.m3u8"),"audio_file_origin_unsupported"),
                            (track(2,base+"two.m3u8"),"audio_incomplete"),
                            (track(1),"audio_offline_unavailable")]:
             with self.assertRaisesRegex(yandex.AdapterError,code):
@@ -936,7 +937,7 @@ class ServerTests(unittest.TestCase):
             target=root/"book.zip"
             client=Mock()
             client.client.headers={"auth-token":"synthetic"}
-            client.api_get=AsyncMock(return_value={"tracks":[{"number":1,"title":"Chapter","offline":{"max_bit_rate":{"url":"https://audio.bookmate.yandex.net/chapter.m3u8?sig=x"}}}]})
+            client.api_get=AsyncMock(return_value={"tracks":[{"number":1,"title":"Chapter","offline":{"max_bit_rate":{"url":"https://audio.bookmate.ru/chapter.m3u8?sig=x"}}}]})
             calls=[]
             def fetch(link,path,token,limit):
                 calls.append(link)
@@ -944,7 +945,7 @@ class ServerTests(unittest.TestCase):
                 return 9
             with patch.object(yandex,"fetch_audio_file",side_effect=fetch),patch.object(prepare_audio,"render") as render:
                 self.assertEqual(asyncio.run(yandex.export_audio(client,{"audiobook":{"can_be_read":True}},{"title":"Test"},url,target,"m4a",prepare_audio)),0)
-                self.assertEqual(calls,["https://audio.bookmate.yandex.net/chapter.m4a?sig=x"])
+                self.assertEqual(calls,["https://audio.bookmate.ru/chapter.m4a?sig=x"])
                 render.assert_called_once()
                 client.api_get.reset_mock()
                 self.assertEqual(asyncio.run(yandex.export_audio(client,{"audiobook":{"can_be_read":False}}, {},url,target,"m4a",prepare_audio)),31)
@@ -964,7 +965,7 @@ class ServerTests(unittest.TestCase):
                 obj.__exit__=Mock(return_value=False)
                 return obj
             first,second=Mock(),Mock()
-            first.getresponse.return_value=response(302,{"Location":"https://audio.bookmate.yandex.net/chapter.m4a?sig=x"})
+            first.getresponse.return_value=response(302,{"Location":"https://audio.bookmate.ru/chapter.m4a?sig=x"})
             second.getresponse.return_value=response(200,{"Content-Length":"4"},b"test")
             with patch.object(engine,"PinnedHTTPS",side_effect=[first,second]):
                 self.assertEqual(yandex.fetch_audio_file("https://api.bookmate.yandex.net/chapter.m4a",root/"audio","synthetic",100),4)
@@ -997,3 +998,26 @@ class ServerTests(unittest.TestCase):
             for code,expected in [(401,"yandex_auth_required"),(403,"yandex_forbidden"),(404,"yandex_book_not_found")]:
                 with self.assertRaisesRegex(yandex.AdapterError,expected):
                     yandex.inspect_book(url,httpx.MockTransport(lambda req:httpx.Response(code)))
+
+
+    def test_audio_media_public_address_required(self):
+        import socket
+        from unittest.mock import patch,Mock
+        from server import yandex,engine
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for ip in ("127.0.0.1","192.168.13.10","169.254.169.254","10.0.0.1","224.0.0.1"):
+                with patch.object(engine.socket,"getaddrinfo",return_value=[(socket.AF_INET,socket.SOCK_STREAM,6,"",(ip,443))]),patch.object(engine.socket,"socket") as sock:
+                    with self.assertRaisesRegex(engine.ProviderError,"non_public_address"):
+                        engine.PinnedHTTPS("cdn.example.invalid",timeout=1).connect()
+                    sock.assert_not_called()
+            for url in ("http://cdn.example.invalid/a.m4a","https://user:pass@cdn.example.invalid/a.m4a","https://cdn.example.invalid:8443/a.m4a"):
+                with self.assertRaisesRegex(yandex.AdapterError,"audio_file_origin_unsupported"):
+                    yandex.media_reference(url)
+            conn=Mock()
+            conn.request.side_effect=engine.ProviderError("non_public_address")
+            with patch.object(engine,"PinnedHTTPS",return_value=conn):
+                with self.assertRaisesRegex(yandex.AdapterError,"non_public_address"):
+                    yandex.fetch_audio_file("https://cdn.example.invalid/chapter.m4a",root/"blocked","secret",100)
+            self.assertFalse((root/"blocked").exists())
+            self.assertNotIn("auth-token",conn.request.call_args.kwargs["headers"])

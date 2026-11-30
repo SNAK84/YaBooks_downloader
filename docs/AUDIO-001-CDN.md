@@ -1,0 +1,3 @@
+# alpha.14.4 — dynamic CDN hosts
+
+A fixed media domain list rejected audio.bookmate.ru (138 chapters in the reported playlist). Remove the media hostname allowlist for URLs supplied by the authenticated service and their redirects. HTTPS port 443, no userinfo, bounded sizes and redirects, TLS verification, public DNS address validation and pinned connections remain mandatory. Never forward auth-token beyond the exact API host. The direct/OPDS provider policy is unchanged. No database or Compose settings change. Tests cover new CDN names, redirect credential isolation and rejection of private IPs. Real download not yet verified.

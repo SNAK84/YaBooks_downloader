@@ -32,7 +32,7 @@ EXIT_ERRORS = {
     22:"invalid_cbz",23:"comic_export_unavailable",24:"comic_export_host_not_allowed",
     25:"audio_export_unavailable",26:"audio_incomplete",27:"audio_processing_failed",28:"audio_invalid_input",29:"audio_duration_mismatch",30:"audio_size_limit",
     31:"audio_access_denied",32:"audio_availability_unknown",33:"yandex_auth_required",34:"yandex_forbidden",35:"yandex_book_not_found",
-    36:"audio_stream_only",37:"audio_file_origin_unsupported",38:"audio_offline_unavailable",39:"audio_file_incomplete",
+    36:"audio_stream_only",37:"audio_file_origin_unsupported",38:"audio_offline_unavailable",39:"audio_file_incomplete",40:"non_public_address",41:"dns_failed",42:"tls_failed",
 }
 VALIDATION_EXIT = {value:code for code,value in EXIT_ERRORS.items()}
 TOKEN_LOCK = threading.RLock()
@@ -341,7 +341,6 @@ async def export_epub(url, target, mode=None):
 
 
 API_HOST = "api.bookmate.yandex.net"
-MEDIA_DOMAINS = ("yandex.net","yandex.ru","yandexcloud.net","bookmate.com")
 
 
 def media_reference(link):
@@ -353,8 +352,8 @@ def media_reference(link):
             raise ValueError()
     except ValueError:
         raise AdapterError("audio_file_origin_unsupported") from None
-    if not any(p.hostname==d or p.hostname.endswith("."+d) for d in MEDIA_DOMAINS):
-        raise AdapterError("audio_file_origin_unsupported")
+    # CDN domains may change. PinnedHTTPS validates public IP addresses
+    # before connecting, including every redirect. Never forward the token.
     return p
 
 
@@ -455,7 +454,10 @@ def fetch_audio_file(link,path,token,limit):
                 if not size or (expected is not None and size!=expected):
                     raise AdapterError("audio_file_incomplete")
                 return size
-        except (OSError,http.client.HTTPException,ValueError,engine.ProviderError):
+        except engine.ProviderError as exc:
+            code=str(exc)
+            raise AdapterError(code if code in ("non_public_address","dns_failed","tls_failed") else "yandex_network_error") from None
+        except (OSError,http.client.HTTPException,ValueError):
             raise AdapterError("yandex_network_error") from None
         finally:
             conn.close()
