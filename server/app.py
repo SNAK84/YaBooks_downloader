@@ -16,7 +16,7 @@ from pydantic import field_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.12.3"
+VERSION = "2.0.0-alpha.13"
 SCHEMA_VERSION = 6
 
 
@@ -134,7 +134,7 @@ body:has(.workspace)>section{padding:0;border:0}
 .workspace strong,.workspace small{overflow-wrap:anywhere}
 @media(max-width:740px){body:has(.workspace){margin:12px auto;padding:0 12px}.workspace .layout{display:block}.workspace nav{position:static;display:flex;flex-wrap:wrap;margin-bottom:12px}.workspace nav button{flex:1 1 100px;text-align:center}.workspace section,.workspace .panel{padding:12px}.workspace #jobs img{max-width:80px!important}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.12.3 · YANDEX-002 · подготовка EPUB</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.13 · YANDEX-003</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -225,10 +225,11 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
 
     def create_job(job, external=False):
         if job.provider=="yandex":
-            if external or not job.export_authorized or job.format!="epub" or not yandex.enabled() or not yandex.configured():
+            if external or not job.export_authorized or job.format not in engine.FORMATS or not yandex.enabled() or not yandex.configured():
                 raise HTTPException(422,"Yandex source unavailable or export not authorized")
             try:
-                yandex.reference(job.source_url)
+                if yandex.source_format(job.source_url)!=job.format:
+                    raise yandex.AdapterError("yandex_invalid_reference")
             except yandex.AdapterError:
                 raise HTTPException(422,"Invalid Yandex book URL") from None
         preset = None
@@ -309,7 +310,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     @app.get("/api/v1/providers")
     def providers(request: Request):
         require(request)
-        return {"direct": {"enabled": bool(engine.allowed_hosts()), "hosts": sorted(engine.allowed_hosts()), "formats": list(engine.FORMATS)}, "yandex":{"enabled":yandex.enabled() and yandex.configured(),"configured":yandex.configured(),"formats":["epub"]}}
+        return {"direct": {"enabled": bool(engine.allowed_hosts()), "hosts": sorted(engine.allowed_hosts()), "formats": list(engine.FORMATS)}, "yandex":{"enabled":yandex.enabled() and yandex.configured(),"configured":yandex.configured(),"formats":["epub","cbz"]}}
 
     @app.get("/api/v1/downloads/{job_id}/file")
     def result_file(request: Request, job_id: str):
@@ -342,9 +343,9 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     def result_cover(request: Request, job_id: str):
         require(request)
         job = queue.get(db_path, job_id)
-        if job["status"] != "completed" or job["format"] != "epub":
+        if job["status"] != "completed" or job["format"] not in engine.FORMATS:
             raise HTTPException(404, "Cover unavailable")
-        path = db_path.parent / "results" / (job["id"] + ".epub")
+        path = db_path.parent / "results" / (job["id"] + "." + job["format"])
         if not path.is_file():
             raise HTTPException(404, "File missing")
         target = covers.cached(path, db_path.parent / "covers")

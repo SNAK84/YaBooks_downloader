@@ -835,3 +835,42 @@ class ServerTests(unittest.TestCase):
             with self.assertRaisesRegex(prepare_epub.PreparationError,"epub_cover_unreadable"):
                 prepare_epub.prepare(path,details,"https://books.yandex.ru/books/sample123")
             self.assertEqual(path.read_bytes(),before)
+
+
+    def test_cbz_preparation_and_source_format(self):
+        import io,zipfile
+        from PIL import Image
+        from server import prepare_cbz,metadata,yandex,engine
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"sample.cbz"
+            buf=io.BytesIO()
+            Image.new("RGB",(100,150),"red").save(buf,format="JPEG")
+            raw=buf.getvalue()
+            with zipfile.ZipFile(p,"w") as z:
+                z.writestr("10.jpg",raw)
+                z.writestr("2.jpg",raw)
+            url="https://books.yandex.ru/comicbooks/sample123"
+            prepare_cbz.prepare(p,{"title":"Comic","authors":["Author"],"series_list":[{"title":"Series","position_label":"2"}]},url)
+            with zipfile.ZipFile(p) as z:
+                self.assertEqual(prepare_cbz.pages(z),["2.jpg","10.jpg"])
+                self.assertEqual(z.read("2.jpg"),raw)
+                self.assertEqual(z.read("10.jpg"),raw)
+                self.assertEqual(z.testzip(),None)
+            self.assertEqual(metadata.read_cbz(p),{"book_title":"Comic","authors":"Author","series":"Series","series_index":"2"})
+            self.assertIsNotNone(prepare_cbz.thumbnail(p))
+            self.assertEqual(yandex.source_format(url),"cbz")
+            self.assertEqual(yandex.source_format("https://books.yandex.ru/books/sample123"),"epub")
+            bad=Path(tmp)/"bad.cbz"
+            with zipfile.ZipFile(bad,"w") as z:
+                z.writestr("1.jpg",b"x")
+            with self.assertRaisesRegex(engine.ProviderError,"invalid_cbz"):
+                prepare_cbz.prepare(bad,{},url)
+            with TestClient(create_app(Path(tmp))) as client:
+                set_password(Path(tmp)/"yabooks.sqlite3",PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                payload={"source_url":url,"format":"cbz","provider":"yandex","export_authorized":True}
+                with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"configured",return_value=True):
+                    self.assertEqual(client.post("/api/v1/downloads",json={**payload,"format":"epub"}).status_code,422)
+                    self.assertEqual(client.post("/api/v1/downloads",json={**payload,"export_authorized":False}).status_code,422)
+                    self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,201)

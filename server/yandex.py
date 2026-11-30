@@ -28,6 +28,7 @@ EXIT_ERRORS = {
     14:"encrypted_archive_unsupported",15:"yandex_rate_limit",
     16:"epub_missing_container",17:"epub_missing_mimetype",18:"epub_wrong_mimetype",19:"epub_invalid_package",
     20:"epub_cover_unreadable",21:"epub_preparation_failed",
+    22:"invalid_cbz",23:"comic_export_unavailable",24:"comic_export_host_not_allowed",
 }
 VALIDATION_EXIT = {value:code for code,value in EXIT_ERRORS.items()}
 TOKEN_LOCK = threading.RLock()
@@ -42,7 +43,7 @@ def reference(url):
         u = urlsplit(url)
         if u.scheme != "https" or u.hostname != "books.yandex.ru" or u.port not in (None,443) or u.username or u.password or u.query or u.fragment:
             raise ValueError()
-        match = re.fullmatch(r"/books/([a-zA-Z0-9_-]{1,160})/?", u.path)
+        match = re.fullmatch(r"/(?:books|comicbooks)/([a-zA-Z0-9_-]{1,160})/?", u.path)
         if not match:
             raise ValueError()
         value = match.group(1)
@@ -50,6 +51,11 @@ def reference(url):
         return candidate if "-" in value and 6 <= len(candidate) <= 12 else value
     except ValueError:
         raise AdapterError("yandex_invalid_reference") from None
+
+
+def source_format(url):
+    reference(url)
+    return "cbz" if urlsplit(url).path.startswith("/comicbooks/") else "epub"
 
 
 def enabled():
@@ -122,6 +128,8 @@ def inspect_book(url, transport=None):
     """Read only bounded book metadata from the existing client's service host."""
     import httpx
     uid=reference(url)
+    fmt=source_format(url)
+    kind="comicbook" if fmt=="cbz" else "book"
     if not enabled():
         raise AdapterError("yandex_not_configured")
     token=read_token()
@@ -129,7 +137,7 @@ def inspect_book(url, transport=None):
         with httpx.Client(timeout=httpx.Timeout(15,connect=5),follow_redirects=False,
                           trust_env=False,transport=transport,
                           headers={"auth-token":token,"User-Agent":"YaBooks-Server/2","Accept":"application/json"}) as client:
-            with client.stream("GET","https://api.bookmate.yandex.net/api/v5/books/"+uid) as response:
+            with client.stream("GET","https://api.bookmate.yandex.net/api/v5/"+("comicbooks/" if fmt=="cbz" else "books/")+uid) as response:
                 if response.status_code in (401,403):
                     raise AdapterError("yandex_access_denied")
                 if response.status_code==404:
@@ -145,7 +153,7 @@ def inspect_book(url, transport=None):
                     if len(data)>MAX_METADATA:
                         raise AdapterError("yandex_invalid_metadata")
         root=json.loads(data)
-        book=root.get("book",root) if isinstance(root,dict) else None
+        book=root.get(kind,root) if isinstance(root,dict) else None
         if not isinstance(book,dict) or not isinstance(book.get("title"),str):
             raise AdapterError("yandex_invalid_metadata")
         def safe(value,limit=300):
@@ -162,7 +170,7 @@ def inspect_book(url, transport=None):
                     name=safe(item.get("name") or item.get("title")) if isinstance(item,dict) else safe(item)
                     if name and name not in names:
                         names.append(name)
-        return {"title":safe(book["title"]),"authors":", ".join(names)[:500],
+        return {"title":safe(book["title"]),"format":fmt,"authors":", ".join(names)[:500],
                 "description":safe(book.get("annotation"),2000),
                 "can_be_read":book.get("can_be_read") if isinstance(book.get("can_be_read"),bool) else None}
     except (httpx.HTTPError,OSError):
@@ -176,7 +184,7 @@ def fetch(url, target, check):
         raise AdapterError("yandex_not_configured")
     reference(url)
     with tempfile.TemporaryDirectory(prefix=".yandex-", dir=target.parent) as temp:
-        out=Path(temp)/"result.epub"
+        out=Path(temp)/("result."+source_format(url))
         proc=subprocess.Popen([sys.executable,"-m","server.yandex",url,str(out)],
                               stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL)
@@ -208,7 +216,7 @@ def fetch(url, target, check):
 async def export_epub(url, target):
     # Use the existing local client without the interactive 401 handler.
     import httpx
-    from server import engine, prepare_epub
+    from server import engine, prepare_epub, prepare_cbz
     sys.path.insert(0,str(SOURCE))
     from src.downloader import YandexBooksDownloader
     from src.config import URLS
@@ -224,6 +232,8 @@ async def export_epub(url, target):
     except AdapterError:
         return 2
     uid=reference(url)
+    fmt=source_format(url)
+    kind="comicbook" if fmt=="cbz" else "book"
     client=NonInteractive()
     try:
         await client.initialize(token)
@@ -231,12 +241,26 @@ async def export_epub(url, target):
         client.client.headers.pop("app-user-agent",None)
         client.client.headers["User-Agent"]="YaBooks-Server/2"
         client.client.follow_redirects=False
-        info,details=await client.get_resource_info(uid,"book")
-        book=info.get("book",info)
+        info,details=await client.get_resource_info(uid,kind)
+        book=info.get(kind,info)
         if not isinstance(book,dict) or book.get("can_be_read") is not True:
             return 3
-        # Preserve content; only standard MIME packaging may be repaired, never encryption.
-        async with client.client.stream("GET",URLS["book_content"].format(uuid=uid),follow_redirects=False) as response:
+        if fmt=="cbz":
+            # Only a service-provided archive, never reconstructed viewer pages.
+            # A separate permission to export is required by the job API.
+            meta=await client.api_get(URLS["comicbook_meta"].format(uuid=uid))
+            uris=meta.get("uris",{}) if isinstance(meta,dict) else {}
+            archive=uris.get("zip") if isinstance(uris,dict) else None
+            if not isinstance(archive,str) or not archive:
+                return 23
+            parsed=urlsplit(archive)
+            # Fail closed for unknown CDN origins. Never send credentials there.
+            if (parsed.scheme!="https" or parsed.hostname!="api.bookmate.yandex.net"
+                    or parsed.port not in (None,443) or parsed.username or parsed.password or parsed.fragment):
+                return 24
+        else:
+            archive=URLS["book_content"].format(uuid=uid)
+        async with client.client.stream("GET",archive,follow_redirects=False) as response:
             if 300<=response.status_code<400:
                 return 6
             response.raise_for_status()
@@ -251,8 +275,11 @@ async def export_epub(url, target):
                 os.fsync(f.fileno())
         if not total:
             return 12
-        engine.normalize_epub(target,lambda:None)
-        prepare_epub.prepare(target,details,url)
+        if fmt=="epub":
+            engine.normalize_epub(target,lambda:None)
+            prepare_epub.prepare(target,details,url)
+        else:
+            prepare_cbz.prepare(target,details,url)
         return 0
     except httpx.HTTPStatusError as exc:
         if 300<=exc.response.status_code<400:

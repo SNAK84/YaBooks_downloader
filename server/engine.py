@@ -323,7 +323,7 @@ class Worker:
             part.unlink(missing_ok=True)
             final.unlink(missing_ok=True)
             if job["provider"]=="yandex":
-                if job["format"]!="epub":
+                if job["format"] not in FORMATS or job["format"]!=yandex.source_format(job["source_url"]):
                     raise ProviderError("unsupported_format")
                 size=yandex.fetch(job["source_url"],part,check)
             else:
@@ -333,7 +333,7 @@ class Worker:
                 size = self.fetcher(job["source_url"],part,self.hosts,check)
             validate(part,job["format"],check)
             check()
-            details = metadata.read_epub(part) if job["format"]=="epub" else None
+            details = metadata.read_epub(part) if job["format"]=="epub" else metadata.read_cbz(part)
             check()
             os.replace(part,final)
             queue.finish(self.db,jid,"completed",size,metadata=details)

@@ -77,7 +77,11 @@ def cached(path, directory):
     target = directory / key
     if target.is_file():
         return target
-    data = extract(path)
+    if path.suffix.lower()==".cbz":
+        from server.prepare_cbz import thumbnail
+        data = thumbnail(path)
+    else:
+        data = extract(path)
     if data is None:
         return None
     temp = None

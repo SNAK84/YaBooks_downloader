@@ -73,6 +73,19 @@ def read_epub(path):
     return result
 
 
+def read_cbz(path):
+    result={"book_title":"","authors":"","series":"","series_index":""}
+    try:
+        with zipfile.ZipFile(path) as z:
+            root=xml(z,"ComicInfo.xml")
+            if root.tag=="ComicInfo":
+                for key,tag in (("book_title","Title"),("authors","Writer"),("series","Series"),("series_index","Number")):
+                    result[key]=clean(root.findtext(tag),500 if key=="authors" else 300)
+    except Exception:
+        pass
+    return result
+
+
 def attachment_name(job):
     fmt = job["format"]
     title = clean(job.get("book_title") or job.get("title"))
