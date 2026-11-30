@@ -1810,6 +1810,25 @@ class ServerTests(unittest.TestCase):
         self.assertNotEqual(key(first),key(first,token="different"))
         self.assertNotEqual(key(first),key(first,quality="min"))
 
+    def test_resume_identity_observed_signed_path(self):
+        from server import resume_cache as cache
+        url="https://books.yandex.ru/audiobooks/sample123"
+        def key(link,variant="max_bit_rate",token="account",quality="max"):
+            return cache.identity(url,quality,token,1,"Chapter",link,variant)
+        first="https://audio.bookmate.ru/ab/audio/1/abcdefghijkl/"+("a"*191)+"/mnopqrstuvwx/0001.m4a?sig=old&bitrate=128"
+        second=first.replace("a"*191,"b"*191).replace("sig=old","sig=new")
+        self.assertEqual(key(first),key(second))
+        for changed in (second.replace("128","64"),second.replace("0001.m4a","0002.m4a"),
+                        second.replace("abcdefghijkl","abcdefghijkz"),second.replace("mnopqrstuvwx","mnopqrstuvwy")):
+            self.assertNotEqual(key(first),key(changed))
+        self.assertNotEqual(key(first),key(second,variant="min_bit_rate"))
+        self.assertNotEqual(key(first),key(second,token="other"))
+        self.assertNotEqual(key(first),key(second,quality="min"))
+        for old,new in ((first.replace("audio.bookmate.ru","cdn.example.org"),second.replace("audio.bookmate.ru","cdn.example.org")),
+                        (first.replace("a"*191,"a"*190),second.replace("b"*191,"b"*190))):
+            self.assertNotEqual(key(old),key(new))
+        self.assertNotEqual(cache.previous_identity(url,"max","account",1,"Chapter",first),key(first))
+
     def test_worker_pause_then_resume_with_renewed_signature(self):
         import asyncio
         from unittest.mock import Mock,AsyncMock,patch
@@ -1831,11 +1850,11 @@ class ServerTests(unittest.TestCase):
                 nonlocal attempt
                 attempt+=1
                 cache,work=resume_cache.prepare(target)
-                client.api_get.return_value={"tracks":[{"number":n,"title":str(n),"offline":{"max_bit_rate":{"url":f"https://audio.bookmate.ru/{n}.m3u8?sig={attempt}"}}} for n in (1,2,3)]}
+                client.api_get.return_value={"tracks":[{"number":n,"title":str(n),"offline":{"max_bit_rate":{"url":f"https://audio.bookmate.ru/ab/audio/1/abcdefghijkl/{str(attempt)*191}/mnopqrstuvwx/{n:04d}.m3u8?sig={attempt}"}}} for n in (1,2,3)]}
                 def file_fetch(link,path,token,limit,on_bytes=None):
                     calls.append(link)
                     path.write_bytes(b"synthetic")
-                    if attempt==1 and "/2.m4a" in link:
+                    if attempt==1 and "/0002.m4a" in link:
                         queue.transition(db,j["id"],"pause")
                         check()
                     return 9
@@ -1856,7 +1875,7 @@ class ServerTests(unittest.TestCase):
                 queue.transition(db,j["id"],"resume")
                 self.assertTrue(worker.run_once())
                 self.assertEqual(queue.get(db,j["id"])["status"],"completed")
-                self.assertEqual(sum("/1.m4a" in link for link in calls),1)
-                self.assertEqual(sum("/2.m4a" in link for link in calls),2)
-                self.assertEqual(sum("/3.m4a" in link for link in calls),1)
+                self.assertEqual(sum("/0001.m4a" in link for link in calls),1)
+                self.assertEqual(sum("/0002.m4a" in link for link in calls),2)
+                self.assertEqual(sum("/0003.m4a" in link for link in calls),1)
                 self.assertFalse(cache.exists())

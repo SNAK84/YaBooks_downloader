@@ -506,7 +506,7 @@ def direct_audio_link(link, *, offline=False):
     return None
 
 
-def playlist_files(playlist,limit,quality="max"):
+def playlist_files(playlist,limit,quality="max",variants=None):
     """Select chapters in the same quality priority as the original CLI."""
     tracks=playlist.get("tracks") if isinstance(playlist,dict) else None
     if not isinstance(tracks,list) or not 0<len(tracks)<=limit:
@@ -523,6 +523,7 @@ def playlist_files(playlist,limit,quality="max"):
         if isinstance(offered,dict) and offered.get("allowed") is False:
             raise AdapterError("audio_access_denied")
         link=None
+        variant="direct"
         if isinstance(offered,dict) and offered.get("allowed") is True:
             if offered.get("encrypted") or offered.get("drm"):
                 raise AdapterError("audio_access_denied")
@@ -541,9 +542,12 @@ def playlist_files(playlist,limit,quality="max"):
                     raise AdapterError("audio_access_denied")
                 link=direct_audio_link(entry["url"],offline=True)
                 if link:
+                    variant=tier
                     break
         if not link:
             raise AdapterError("audio_offline_unavailable")
+        if variants is not None:
+            variants[track["number"]]=variant
         selected.append((track["number"],track.get("title",""),link))
     return ordered_files(selected)
 
@@ -628,6 +632,7 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
         return VALIDATION_EXIT[status]
     limits=audio_limits.current()
     report("chapters")
+    variants={}
     try:
         if status=="ready":
             tracks=book["export"]["chapters"]
@@ -642,12 +647,13 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
                 link=direct_audio_link(track.get("url"))
                 if not link:
                     return 36
+                variants[track["number"]]="export"
                 validated.append((track["number"],track.get("title",""),link))
             validated=ordered_files(validated)
         else:
             uid=reference(url)
             playlist=await client.api_get("https://api.bookmate.yandex.net/api/v5/audiobooks/"+uid+"/playlists.json")
-            validated=playlist_files(playlist,limits.chapters,quality)
+            validated=playlist_files(playlist,limits.chapters,quality,variants)
     except AdapterError as exc:
         return VALIDATION_EXIT.get(str(exc),25)
     cache_dir=os.environ.get(resume_cache.ENV)
@@ -665,8 +671,9 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
         if cache:
             for n,title,link in validated:
                 ext=Path(urlsplit(link).path).suffix.lower()
-                key=resume_cache.identity(url,quality,token,n,title,link)
-                hit=cache.get(n,ext,key,resume_cache.legacy_identity(url,quality,token,n,title,link))
+                key=resume_cache.identity(url,quality,token,n,title,link,variants.get(n))
+                hit=cache.get(n,ext,key,resume_cache.legacy_identity(url,quality,token,n,title,link),
+                              resume_cache.previous_identity(url,quality,token,n,title,link))
                 if hit:
                     path,size=hit
                     if size>limits.chapter_bytes:
@@ -686,7 +693,7 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
             if n in cached:
                 chapters.append((n,title,cached[n][0]))
                 continue
-            key=resume_cache.identity(url,quality,token,n,title,link)
+            key=resume_cache.identity(url,quality,token,n,title,link,variants.get(n))
             try:
                 path=cache.begin(n,ext) if cache else root/(str(n)+ext)
             except (OSError,ValueError):

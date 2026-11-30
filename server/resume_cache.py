@@ -77,7 +77,7 @@ VOLATILE=frozenset(("sig","sign","signature","expires","expiration","exp","token
                     "hdnea","hdnts","timestamp"))
 
 
-def identity(url,quality,token,n,title,link):
+def previous_identity(url,quality,token,n,title,link):
     p=urlsplit(link)
     query=sorted((key,value) for key,value in parse_qsl(p.query,keep_blank_values=True)
                  if key.lower() not in VOLATILE and not key.lower().startswith(("x-amz-","x-goog-")))
@@ -85,6 +85,29 @@ def identity(url,quality,token,n,title,link):
     # used for any network download is untouched, including its signature.
     value=json.dumps(["v2",url,quality,token or "",n,title,p.scheme,p.hostname,
                       p.port or 443,p.path,query],ensure_ascii=True,separators=(",",":"))
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def identity(url,quality,token,n,title,link,variant=None):
+    """Recognize the observed Bookmate CDN signed-path layout narrowly.
+
+    Keep the actual source tier, account, chapter and all other path/query
+    components. Never modify the URL used for an authorized transfer.
+    Unknown hosts/layouts retain the full previous identity.
+    """
+    p=urlsplit(link)
+    parts=p.path.split("/")
+    if (p.scheme!="https" or p.hostname!="audio.bookmate.ru"
+            or p.port not in (None,443)
+            or [len(s) for s in parts]!=[0,2,5,1,12,191,12,8]
+            or not parts[-1].lower().endswith((".m4a",".mp3"))
+            or variant not in ("export","direct","max_bit_rate","min_bit_rate")):
+        return previous_identity(url,quality,token,n,title,link)
+    parts[5]="<renewed-path-component>"
+    query=sorted((key,value) for key,value in parse_qsl(p.query,keep_blank_values=True)
+                 if key.lower() not in VOLATILE and not key.lower().startswith(("x-amz-","x-goog-")))
+    value=json.dumps(["v3",url,quality,token or "",n,title,variant,p.scheme,p.hostname,
+                      p.port or 443,parts,query],ensure_ascii=True,separators=(",",":"))
     return hashlib.sha256(value.encode()).hexdigest()
 
 
@@ -109,7 +132,7 @@ class Cache:
             raise ValueError("Invalid chapter")
         return self.root/(str(n)+ext),self.root/(str(n)+".json")
 
-    def get(self,n,ext,key,legacy_key=None):
+    def get(self,n,ext,key,legacy_key=None,previous_key=None):
         path,record=self.paths(n,ext)
         try:
             fd=os.open(record,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
@@ -120,7 +143,7 @@ class Cache:
             if len(raw)>4096:
                 return None
             meta=json.loads(raw)
-            if not isinstance(meta,dict) or meta.get("identity") not in (key,legacy_key) or not meta.get("identity"):
+            if not isinstance(meta,dict) or meta.get("identity") not in (key,legacy_key,previous_key) or not meta.get("identity"):
                 return None
             size,sha=digest(path)
             if size>0 and size==meta.get("size") and sha==meta.get("sha256"):
