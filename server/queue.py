@@ -32,6 +32,9 @@ def migrate(db):
     for column in ("book_title", "authors", "series", "series_index"):
         if column not in cols:
             db.execute("ALTER TABLE jobs ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''")
+    for column,definition in (("audio_quality","TEXT NOT NULL DEFAULT 'max'"),("audio_bitrate","INTEGER NOT NULL DEFAULT 0"),("batch_id","TEXT NOT NULL DEFAULT ''")):
+        if column not in cols:
+            db.execute("ALTER TABLE jobs ADD COLUMN "+column+" "+definition)
     if upgrade:
         fields = ["id","source_url","title","format","status","created_at","updated_at","provider","size_bytes","error","book_title","authors","series","series_index"]
         fields = ",".join(f for f in fields if f in original_cols)
@@ -46,7 +49,7 @@ def connect(path):
     return db
 
 
-def create(path, source_url, title, format, provider='pending', skip_completed=False, integration=False):
+def create(path, source_url, title, format, provider='pending', skip_completed=False, integration=False, audio_quality='max', audio_bitrate=0, batch_id=''):
     now = int(time.time())
     job_id = str(uuid4())
     try:
@@ -54,8 +57,8 @@ def create(path, source_url, title, format, provider='pending', skip_completed=F
             db.execute("BEGIN IMMEDIATE")
             if skip_completed and db.execute("SELECT 1 FROM jobs WHERE source_url=? AND format=? AND provider=? AND status='completed' LIMIT 1", (source_url,format,provider)).fetchone():
                 raise HTTPException(409, "Completed job already exists")
-            db.execute("INSERT INTO jobs(id,source_url,title,format,status,created_at,updated_at,provider) VALUES (?,?,?,?,?,?,?,?)",
-                       (job_id, source_url, title, format, "queued", now, now, provider))
+            db.execute("INSERT INTO jobs(id,source_url,title,format,status,created_at,updated_at,provider,audio_quality,audio_bitrate,batch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                       (job_id, source_url, title, format, "queued", now, now, provider,audio_quality,audio_bitrate,batch_id))
             if integration:
                 db.execute("INSERT INTO integration_jobs VALUES (?)",(job_id,))
             return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
@@ -78,7 +81,12 @@ def list_jobs(path, status, limit, offset, scope="all"):
         total = db.execute("SELECT count(*) FROM jobs" + where, args).fetchone()[0]
         rows = db.execute("SELECT * FROM jobs" + where + " ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?", args + (limit, offset)).fetchall()
         counts = {row[0]:row[1] for row in db.execute("SELECT status,count(*) FROM jobs GROUP BY status")}
-    return {"items": [progress.attach(path,dict(row)) for row in rows], "total": total, "limit": limit, "offset": offset, "counts":counts}
+        batches={}
+        for row in rows:
+            bid=row["batch_id"]
+            if bid and bid not in batches:
+                batches[bid]={r[0]:r[1] for r in db.execute("SELECT status,count(*) FROM jobs WHERE batch_id=? GROUP BY status",(bid,))}
+    return {"batches":batches,"items": [progress.attach(path,dict(row)) for row in rows], "total": total, "limit": limit, "offset": offset, "counts":counts}
 
 
 def get(path, job_id):

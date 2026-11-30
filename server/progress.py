@@ -15,6 +15,9 @@ def clean(data):
     if not isinstance(data,dict) or data.get("stage") not in STAGES:
         return None
     result={"stage":data["stage"]}
+    title=data.get("title")
+    if isinstance(title,str) and title:
+        result["title"]="".join(ch for ch in title if ch.isprintable())[:300]
     for key in FIELDS:
         value=data.get(key)
         if type(value) is int and 0<=value<=2**53-1:
@@ -35,6 +38,9 @@ def update(path,data):
     if data:
         with LOCK:
             if str(path) in ACTIVE:
+                old=ACTIVE[str(path)]
+                if old.get("title") and not data.get("title"):
+                    data["title"]=old["title"]
                 ACTIVE[str(path)]=data
 
 
@@ -68,11 +74,16 @@ class Reporter:
     def __init__(self,path):
         self.path=Path(path)
         self.last=0
+        self.title=""
 
     def __call__(self,stage,force=True,**fields):
         now=time.monotonic()
         if not force and now-self.last<1:
             return
+        if fields.get("title"):
+            self.title=fields["title"]
+        if self.title:
+            fields["title"]=self.title
         data=clean({"stage":stage,**fields})
         if data is None:
             return

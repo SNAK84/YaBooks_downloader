@@ -101,8 +101,11 @@ def args_tags(tags,title,track=None):
     return result
 
 
-def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:None):
+def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:None,bitrate=0):
     """chapters: ordered (number, title, local path). No network access."""
+    if bitrate not in (0,64,96,128,160,192,256,320):
+        raise AudioError("audio_invalid_input")
+    kbps=str(bitrate or 128)+"k"
     if mode not in FORMATS or not 0<len(chapters)<=MAX_CHAPTERS:
         raise AudioError("audio_incomplete")
     chapters=sorted(chapters,key=lambda x:x[0])
@@ -133,13 +136,13 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
             if jpg and mode!="m4b":
                 cmd+=["-map","1:v:0","-c:v","copy","-disposition:v:0","attached_pic"]
             if ext=="mp3":
-                cmd+=["-c:a","copy"] if stream["codec_name"]=="mp3" else ["-c:a","libmp3lame","-b:a","128k"]
+                cmd+=["-c:a","copy"] if stream["codec_name"]=="mp3" and not bitrate else ["-c:a","libmp3lame","-b:a",kbps]
                 cmd+=["-id3v2_version","3"]
             elif mode=="m4b":
                 # Normalize only when needed for a consistent concatenation format.
-                cmd+=["-c:a","aac","-b:a","128k","-ar","44100","-ac","2"]
+                cmd+=["-c:a","aac","-b:a",kbps,"-ar","44100","-ac","2"]
             else:
-                cmd+=["-c:a","copy"] if stream["codec_name"]=="aac" else ["-c:a","aac","-b:a","128k"]
+                cmd+=["-c:a","copy"] if stream["codec_name"]=="aac" and not bitrate else ["-c:a","aac","-b:a",kbps]
             cmd+=args_tags(tags,text(title) or f"Глава {number}",f"{number}/{len(chapters)}")
             run(cmd+[str(out)])
             _,actual,_=probe(out)

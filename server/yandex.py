@@ -214,7 +214,95 @@ def inspect_book(url, transport=None):
         raise AdapterError("yandex_invalid_metadata") from None
 
 
-def fetch(url, target, check, mode=None):
+
+def inspect_collection(url,transport=None):
+    """Bounded catalogue discovery using the original client's collection endpoints."""
+    import httpx
+    try:
+        u=urlsplit(url)
+        m=re.fullmatch(r"/(authors|series)/([A-Za-z0-9_-]{1,160})/?",u.path)
+        if not m or u.scheme!="https" or u.hostname!="books.yandex.ru" or u.port not in (None,443) or u.username or u.password or u.query or u.fragment:
+            raise ValueError()
+    except ValueError:
+        raise AdapterError("yandex_invalid_reference") from None
+    if not enabled():
+        raise AdapterError("yandex_not_configured")
+    kind,uid=m.groups()
+    base="https://api.bookmate.yandex.net/api/v5/"
+    items=[]
+    seen=set()
+    limited=False
+    def clean(value):
+        return "".join(ch for ch in value if ch.isprintable())[:300] if isinstance(value,str) else ""
+    def append(row,default):
+        if not isinstance(row,dict):
+            return
+        resource=row.get("resource") or row.get("book") or row.get("audiobook") or row.get("comicbook") or row
+        if not isinstance(resource,dict):
+            return
+        typ=row.get("resource_type",default)
+        plural={"book":"books","audiobook":"audiobooks","comicbook":"comicbooks"}.get(typ)
+        ident=resource.get("uuid")
+        if not plural or not isinstance(ident,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}",ident) or (typ,ident) in seen:
+            return
+        seen.add((typ,ident))
+        items.append({"source_url":"https://books.yandex.ru/"+plural+"/"+ident,"title":clean(resource.get("title")) or ident,
+                      "format":{"book":"epub","audiobook":"audio","comicbook":"cbz"}[typ],
+                      "position":clean(str(row.get("position_label") or row.get("position") or ""))})
+    token=read_token()
+    try:
+        with httpx.Client(timeout=httpx.Timeout(15,connect=5),follow_redirects=False,trust_env=False,transport=transport,
+                          headers={"auth-token":token,"User-Agent":"YaBooks-Server/2","Accept":"application/json"}) as client:
+            targets=[("series/"+uid+"/parts","parts","book")] if kind=="series" else [("authors/"+uid+"/"+key,key,typ) for key,typ in (("books","book"),("audiobooks","audiobook"),("comicbooks","comicbook"))]
+            for endpoint,key,default in targets:
+                first=base+endpoint+"?per_page=50"+("&role=author" if kind=="authors" else "")
+                next_url=first
+                visited=set()
+                for page in range(1,6):
+                    if next_url in visited or len(items)>=200:
+                        limited=True
+                        break
+                    visited.add(next_url)
+                    with client.stream("GET",next_url) as response:
+                        if response.status_code in (401,403):
+                            raise AdapterError("yandex_auth_required" if response.status_code==401 else "yandex_forbidden")
+                        response.raise_for_status()
+                        raw=bytearray()
+                        for chunk in response.iter_bytes(65536):
+                            raw.extend(chunk)
+                            if len(raw)>MAX_METADATA*4:
+                                raise AdapterError("yandex_invalid_metadata")
+                    data=json.loads(raw)
+                    rows=data.get(key,[]) if isinstance(data,dict) else None
+                    if not isinstance(rows,list):
+                        raise AdapterError("yandex_invalid_metadata")
+                    before=len(items)
+                    for row in rows:
+                        if len(items)>=200:
+                            limited=True
+                            break
+                        append(row,default)
+                    if not rows or before==len(items):
+                        break
+                    nxt=data.get("next_page") or data.get("next")
+                    if isinstance(nxt,str) and nxt:
+                        candidate=urljoin(base,nxt)
+                        parsed=urlsplit(candidate)
+                        if parsed.scheme!="https" or parsed.hostname!="api.bookmate.yandex.net" or parsed.port not in (None,443) or parsed.username or parsed.password or parsed.fragment or parsed.path!="/api/v5/"+endpoint:
+                            raise AdapterError("yandex_invalid_metadata")
+                        next_url=candidate
+                    elif len(rows)>=50:
+                        next_url=first+"&page="+str(page+1)
+                    else:
+                        break
+                else:
+                    limited=True
+    except (httpx.HTTPError,OSError,ValueError,TypeError):
+        raise AdapterError("yandex_network_error") from None
+    return {"items":items,"limited":limited,"kind":kind}
+
+
+def fetch(url, target, check, mode=None, quality="max", bitrate=0):
     if not enabled() or not configured():
         raise AdapterError("yandex_not_configured")
     kind=source_format(url)
@@ -224,7 +312,7 @@ def fetch(url, target, check, mode=None):
     is_audio=kind=="audio"
     with tempfile.TemporaryDirectory(prefix=".yandex-", dir=target.parent) as temp:
         out=Path(temp)/("result."+("zip" if mode in ("m4a","mp3") else mode))
-        proc=subprocess.Popen([sys.executable,"-m","server.yandex",url,str(out),mode],start_new_session=True,
+        proc=subprocess.Popen([sys.executable,"-m","server.yandex",url,str(out),mode,quality,str(bitrate)],start_new_session=True,
                               stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL)
         deadline=time.monotonic()+(7200 if is_audio else 180)
@@ -257,7 +345,7 @@ def fetch(url, target, check, mode=None):
                     proc.wait()
 
 
-async def export_epub(url, target, mode=None, report=progress.noop):
+async def export_epub(url, target, mode=None, report=progress.noop, quality="max", bitrate=0):
     # Use the existing local client without the interactive 401 handler.
     import httpx
     from server import engine, prepare_epub, prepare_cbz, prepare_audio
@@ -287,12 +375,13 @@ async def export_epub(url, target, mode=None, report=progress.noop):
         client.client.follow_redirects=False
         report("metadata")
         info,details=await client.get_resource_info(uid,kind)
+        report("metadata",title=details.get("title",""))
         book=info.get(kind,info)
         if fmt=="audio":
             status=audio_export_status(book)
             if status not in ("ready","audio_playlist_required"):
                 return VALIDATION_EXIT[status]
-            return await export_audio(client,info,details,url,target,mode,prepare_audio,report)
+            return await export_audio(client,info,details,url,target,mode,prepare_audio,report,quality,bitrate)
         if not isinstance(book,dict) or book.get("can_be_read") is not True:
             return 3
         if fmt=="cbz":
@@ -383,7 +472,7 @@ def direct_audio_link(link, *, offline=False):
     return None
 
 
-def playlist_files(playlist,limit):
+def playlist_files(playlist,limit,quality="max"):
     """Select chapters in the same quality priority as the original CLI."""
     tracks=playlist.get("tracks") if isinstance(playlist,dict) else None
     if not isinstance(tracks,list) or not 0<len(tracks)<=limit:
@@ -410,8 +499,8 @@ def playlist_files(playlist,limit):
                 raise AdapterError("audio_offline_unavailable")
             if offline.get("allowed") is False or offline.get("encrypted") or offline.get("drm"):
                 raise AdapterError("audio_access_denied")
-            for quality in ("max_bit_rate","min_bit_rate"):
-                entry=offline.get(quality)
+            for tier in (("min_bit_rate","max_bit_rate") if quality=="min" else ("max_bit_rate","min_bit_rate")):
+                entry=offline.get(tier)
                 if not isinstance(entry,dict) or not entry.get("url"):
                     continue
                 if entry.get("allowed") is False or entry.get("encrypted") or entry.get("drm"):
@@ -487,7 +576,7 @@ def ordered_files(selected):
     return selected
 
 
-async def export_audio(client,info,details,url,target,mode,audio,report=progress.noop):
+async def export_audio(client,info,details,url,target,mode,audio,report=progress.noop,quality="max",bitrate=0):
     """Use the authorized chapter listing and the original offline file convention."""
     if mode not in audio.FORMATS:
         return 25
@@ -515,7 +604,7 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
         else:
             uid=reference(url)
             playlist=await client.api_get("https://api.bookmate.yandex.net/api/v5/audiobooks/"+uid+"/playlists.json")
-            validated=playlist_files(playlist,audio.MAX_CHAPTERS)
+            validated=playlist_files(playlist,audio.MAX_CHAPTERS,quality)
     except AdapterError as exc:
         return VALIDATION_EXIT.get(str(exc),25)
     with tempfile.TemporaryDirectory(prefix=".audio-source-",dir=target.parent) as tmp:
@@ -526,7 +615,7 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
         count=len(validated)
         for n,title,link in validated:
             path=root/(str(n)+Path(urlsplit(link).path).suffix.lower())
-            report("downloading",chapters_done=len(chapters),chapters_total=count,chapter=n,bytes_done=total,file_bytes=0)
+            report("downloading",chapters_done=len(chapters),chapters_total=count,chapter=n,bytes_done=total,file_bytes=0,rate=int(total/max(.001,time.monotonic()-started)))
             def on_bytes(size,expected):
                 report("downloading",force=False,chapters_done=len(chapters),chapters_total=count,chapter=n,bytes_done=total+size,file_bytes=size,file_total=expected,rate=int((total+size)/max(.001,time.monotonic()-started)))
             try:
@@ -535,7 +624,7 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
                 return VALIDATION_EXIT.get(str(exc),4)
             total+=size
             chapters.append((n,title,path))
-            report("downloading",chapters_done=len(chapters),chapters_total=count,bytes_done=total)
+            report("downloading",chapters_done=len(chapters),chapters_total=count,bytes_done=total,rate=int(total/max(.001,time.monotonic()-started)))
         report("cover",chapters_done=count,chapters_total=count,bytes_done=total)
         cover=None
         cover_url=details.get("cover_url")
@@ -548,14 +637,14 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
                 pass
         def audio_progress(stage,**fields):
             report(stage,bytes_done=total,**fields)
-        audio.render(chapters,details,url,mode,target,cover,report=audio_progress)
+        audio.render(chapters,details,url,mode,target,cover,report=audio_progress,bitrate=bitrate)
         return 0
 
 
 if __name__=="__main__":
-    if len(sys.argv) not in (3,4) or not enabled() or not configured():
+    if len(sys.argv) not in (3,4,6) or not enabled() or not configured():
         raise SystemExit(2)
     try:
-        raise SystemExit(asyncio.run(export_epub(sys.argv[1],Path(sys.argv[2]),sys.argv[3] if len(sys.argv)==4 else None,progress.Reporter(Path(sys.argv[2]).parent/"progress.json"))))
+        raise SystemExit(asyncio.run(export_epub(sys.argv[1],Path(sys.argv[2]),sys.argv[3] if len(sys.argv)>=4 else None,progress.Reporter(Path(sys.argv[2]).parent/"progress.json"),sys.argv[4] if len(sys.argv)==6 else "max",int(sys.argv[5]) if len(sys.argv)==6 else 0)))
     except Exception:
         raise SystemExit(4)

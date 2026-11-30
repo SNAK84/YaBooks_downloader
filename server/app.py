@@ -16,8 +16,8 @@ from pydantic import field_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.15.1"
-SCHEMA_VERSION = 6
+VERSION = "2.0.0-alpha.16"
+SCHEMA_VERSION = 7
 
 
 def connect(path: Path):
@@ -29,7 +29,7 @@ def initialize(path: Path) -> None:
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1, 2, 3, 4, 5, SCHEMA_VERSION):
+        if version not in (0, 1, 2, 3, 4, 5, 6, SCHEMA_VERSION):
             raise RuntimeError("Unsupported database schema")
         db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", ("instance_id", str(uuid4())))
@@ -38,7 +38,7 @@ def initialize(path: Path) -> None:
         opds.seed_catalogs(db)
         profiles.seed(db)
         integration.migrate(db)
-        db.execute("PRAGMA user_version = 6")
+        db.execute("PRAGMA user_version = 7")
 
 
 def readiness(path: Path) -> bool:
@@ -81,6 +81,8 @@ class NewJob(BaseModel):
     format: Literal["epub", "cbz", "m4a", "mp3", "m4b"]
     provider: Literal["pending", "direct", "yandex"] = "pending"
     export_authorized: bool = False
+    audio_quality: Literal["max","min"] = "max"
+    audio_bitrate: Literal[0,64,96,128,160,192,256,320] = 0
     profile_id: str | None = Field(default=None, max_length=40)
 
     @field_validator("source_url")
@@ -134,7 +136,7 @@ body:has(.workspace)>section{padding:0;border:0}
 .workspace strong,.workspace small{overflow-wrap:anywhere}
 @media(max-width:740px){body:has(.workspace){margin:12px auto;padding:0 12px}.workspace .layout{display:block}.workspace nav{position:static;display:flex;flex-wrap:wrap;margin-bottom:12px}.workspace nav button{flex:1 1 100px;text-align:center}.workspace section,.workspace .panel{padding:12px}.workspace #jobs img{max-width:80px!important}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.15.1 · PROGRESS-001</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.16 · YANDEX-004 · качество аудио</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -223,7 +225,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         require_json(request)
         return create_job(job)
 
-    def create_job(job, external=False):
+    def create_job(job, external=False, batch_id="", skip_completed=False):
         if job.provider=="yandex":
             if external or not job.export_authorized or job.format not in ("epub","cbz","m4a","mp3","m4b") or not yandex.enabled() or not yandex.configured():
                 raise HTTPException(422,"Yandex source unavailable or export not authorized")
@@ -249,7 +251,44 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
             except engine.ProviderError:
                 raise HTTPException(422, "Direct source not allowed") from None
         return queue.create(db_path, job.source_url, job.title.strip(), job.format, job.provider,
-                            skip_completed=bool(preset and preset.skip_completed), integration=external)
+                            skip_completed=skip_completed or bool(preset and preset.skip_completed), integration=external,
+                            audio_quality=job.audio_quality,audio_bitrate=job.audio_bitrate,batch_id=batch_id)
+
+    @app.post("/api/v1/yandex/collection")
+    def collection(request: Request, body: YandexInspect):
+        require(request)
+        require_json(request)
+        try:
+            return yandex.inspect_collection(body.source_url)
+        except yandex.AdapterError as exc:
+            raise HTTPException(422 if str(exc)=="yandex_invalid_reference" else 502,str(exc)) from None
+
+    @app.post("/api/v1/yandex/batch",status_code=201)
+    def add_batch(request: Request, body: list[NewJob]):
+        require(request)
+        require_json(request)
+        if not 1<=len(body)<=200 or any(j.provider!="yandex" or not j.export_authorized for j in body):
+            raise HTTPException(422,"Invalid batch")
+        for j in body:
+            try:
+                if not yandex.accepts_format(j.source_url,j.format):
+                    raise yandex.AdapterError("yandex_invalid_reference")
+            except yandex.AdapterError:
+                raise HTTPException(422,"Invalid Yandex book URL") from None
+        if not yandex.enabled() or not yandex.configured():
+            raise HTTPException(422,"Yandex source unavailable")
+        bid=str(uuid4())
+        added=0
+        skipped=0
+        for j in body:
+            try:
+                create_job(j,batch_id=bid,skip_completed=True)
+                added+=1
+            except HTTPException as exc:
+                if exc.status_code!=409:
+                    raise
+                skipped+=1
+        return {"batch_id":bid,"added":added,"skipped":skipped}
 
     @app.get("/api/v1/downloads/{job_id}")
     def job_info(request: Request, job_id: str):

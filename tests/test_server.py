@@ -1073,3 +1073,55 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(report.call_args_list[0].kwargs["chapters_done"],0)
             self.assertEqual(report.call_args_list[-1].args,("packaging",))
             self.assertEqual(report.call_args_list[-1].kwargs["chapters_done"],1)
+
+
+    def test_quality_settings_and_batch_persistence(self):
+        from server import queue,yandex
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            db=root/"yabooks.sqlite3"
+            with TestClient(create_app(root)) as client:
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                data={"source_url":"https://books.yandex.ru/audiobooks/sample123","title":"Sample","format":"m4a","provider":"yandex","export_authorized":True,"audio_quality":"min","audio_bitrate":96}
+                with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"configured",return_value=True):
+                    self.assertEqual(client.post("/api/v1/downloads",json={**data,"audio_bitrate":101}).status_code,422)
+                    response=client.post("/api/v1/yandex/batch",json=[data,{**data,"source_url":"https://books.yandex.ru/audiobooks/sample456"}])
+                    self.assertEqual(response.status_code,201)
+                    self.assertEqual(response.json()["added"],2)
+                    view=queue.list_jobs(db,None,25,0)
+                    self.assertEqual(view["items"][0]["audio_quality"],"min")
+                    self.assertEqual(view["items"][0]["audio_bitrate"],96)
+                    self.assertEqual(view["batches"][response.json()["batch_id"]]["queued"],2)
+                    self.assertEqual(client.post("/api/v1/yandex/batch",json=[data]).json()["skipped"],1)
+
+    def test_collection_metadata_and_quality_selection(self):
+        import httpx
+        from unittest.mock import patch
+        from server import yandex
+        data={"parts":[{"resource_type":"audiobook","resource":{"uuid":"sample123","title":"Audio"},"position_label":"2"},{"resource_type":"book","resource":{"uuid":"sample456","title":"Book"}}]}
+        with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"read_token",return_value="synthetic"):
+            result=yandex.inspect_collection("https://books.yandex.ru/series/sample123",httpx.MockTransport(lambda r:httpx.Response(200,json=data)))
+        self.assertEqual([x["format"] for x in result["items"]],["audio","epub"])
+        self.assertEqual(result["items"][0]["position"],"2")
+        tracks={"tracks":[{"number":1,"offline":{"max_bit_rate":{"url":"https://example.org/high.m4a"},"min_bit_rate":{"url":"https://example.org/low.m4a"}}}]}
+        self.assertEqual(yandex.playlist_files(tracks,500,"min")[0][2],"https://example.org/low.m4a")
+        self.assertEqual(yandex.playlist_files(tracks,500,"max")[0][2],"https://example.org/high.m4a")
+
+    def test_audio_explicit_bitrate_arguments(self):
+        from unittest.mock import patch
+        from server import prepare_audio
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            src=root/"source.m4a"
+            src.write_bytes(b"test")
+            cmds=[]
+            def run(args,*a,**kw):
+                cmds.append(args)
+                Path(args[-1]).write_bytes(b"test")
+            with patch.object(prepare_audio,"probe",return_value=({"codec_name":"aac"},1.0,{})),patch.object(prepare_audio,"run",side_effect=run):
+                prepare_audio.render([(1,"Chapter",src)],{"title":"Test"},"https://example.org","m4a",root/"test.zip",bitrate=96)
+            self.assertIn("96k",cmds[0])
+            self.assertIn("aac",cmds[0])
+            self.assertNotIn("copy",cmds[0])
