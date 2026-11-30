@@ -1,0 +1,32 @@
+name: Server CI
+on:
+  push:
+    branches: [v2]
+  pull_request:
+    branches: [v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r requirements-server-test.txt
+      - run: python -m unittest discover -s tests -p test_server.py -v
+      - run: docker build -t yabooks-ci .
+      - name: Smoke test container
+        run: |
+          docker run -d --name yabooks-ci -p 127.0.0.1:8788:8788 yabooks-ci
+          trap 'docker logs yabooks-ci; docker rm -f yabooks-ci' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8788/api/v1/health; then
+              test "$(docker exec yabooks-ci id -u)" = 568
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
