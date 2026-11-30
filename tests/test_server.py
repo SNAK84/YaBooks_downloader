@@ -82,3 +82,34 @@ class ServerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 with TestClient(create_app(path)):
                     pass
+
+    def test_queue_lifecycle_and_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            payload={"source_url":"https://example.org/book/123","title":"Example","format":"m4a"}
+            with TestClient(create_app(path)) as client:
+                self.assertEqual(client.get("/api/v1/downloads").status_code,401)
+                self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,401)
+                set_password(path / "yabooks.sqlite3", PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                token=client.cookies.get(COOKIE)
+                self.assertEqual(client.post("/api/v1/downloads",json=payload,headers={"sec-fetch-site":"cross-site"}).status_code,403)
+                response=client.post("/api/v1/downloads",json=payload)
+                self.assertEqual(response.status_code,201)
+                job=response.json()
+                self.assertEqual(job["status"],"queued")
+                self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,409)
+                self.assertEqual(client.post("/api/v1/downloads",json={**payload,"source_url":"https://example.org/book?token=secret"}).status_code,422)
+                self.assertEqual(client.post("/api/v1/downloads",json={**payload,"source_url":"file:///etc/passwd"}).status_code,422)
+                url="/api/v1/downloads/"+job["id"]
+                self.assertEqual(client.post(url+"/pause",json={}).json()["status"],"paused")
+                self.assertEqual(client.get("/api/v1/downloads?status=paused").json()["total"],1)
+            with TestClient(create_app(path)) as client:
+                client.cookies.set(COOKIE,token)
+                self.assertEqual(client.get(url).json()["status"],"paused")
+                self.assertEqual(client.post(url+"/resume",json={}).json()["status"],"queued")
+                self.assertEqual(client.post(url+"/cancel",json={}).json()["status"],"canceled")
+                self.assertEqual(client.post(url+"/resume",json={}).status_code,409)
+                self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,201)
+                self.assertEqual(client.get("/api/v1/downloads?limit=1").json()["total"],2)
+                self.assertIn("Тестовая очередь",client.get("/").text)

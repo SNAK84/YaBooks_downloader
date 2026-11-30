@@ -7,11 +7,16 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from server import auth
+from server import auth, queue
+from server.dashboard import DASHBOARD
+from typing import Literal
+from urllib.parse import urlsplit, urlunsplit
+from pydantic import field_validator
+from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-VERSION = "2.0.0-alpha.2"
-SCHEMA_VERSION = 2
+VERSION = "2.0.0-alpha.3"
+SCHEMA_VERSION = 3
 
 
 def connect(path: Path):
@@ -22,12 +27,13 @@ def initialize(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(connect(path)) as db, db:
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1, SCHEMA_VERSION):
+        if version not in (0, 1, 2, SCHEMA_VERSION):
             raise RuntimeError("Unsupported database schema")
         db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", ("instance_id", str(uuid4())))
         auth.migrate(db)
-        db.execute("PRAGMA user_version = 2")
+        queue.migrate(db)
+        db.execute("PRAGMA user_version = 3")
 
 
 def readiness(path: Path) -> bool:
@@ -49,11 +55,31 @@ class Credentials(BaseModel):
     password: str = Field(max_length=128)
 
 
+class NewJob(BaseModel):
+    source_url: str = Field(min_length=1, max_length=2048)
+    title: str = Field(default="", max_length=300)
+    format: Literal["epub", "cbz", "m4a", "mp3", "m4b"]
+
+    @field_validator("source_url")
+    @classmethod
+    def public_reference(cls, value):
+        value = value.strip()
+        if any(ord(c) < 33 or ord(c) == 127 for c in value) or "\\" in value:
+            raise ValueError("Invalid URL")
+        try:
+            url = urlsplit(value)
+            if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment or url.port not in (None, 443):
+                raise ValueError("HTTPS URL without credentials, query or fragment required")
+            return urlunsplit(("https", url.netloc.lower(), url.path or "/", "", ""))
+        except ValueError:
+            raise ValueError("Invalid source URL") from None
+
+
 def page(body):
     return HTMLResponse("""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>YaBooks Downloader</title>
 <style>:root{color-scheme:light dark;font-family:system-ui}body{max-width:720px;margin:48px auto;padding:0 20px}section{border:1px solid #8886;border-radius:12px;padding:24px}label{display:block;margin:12px 0 4px}input,button{font:inherit;padding:9px;border-radius:6px;border:1px solid #888}button{cursor:pointer;margin-top:12px}small{opacity:.7}</style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.2 · AUTH-001</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.3 · QUEUE-001</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -98,7 +124,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     def info(request: Request):
         require(request)
         return {"name": "YaBooks Downloader", "version": VERSION,
-                "features": {"downloads": False, "authentication": True, "bookorbit": False}}
+                "features": {"downloads": False, "queue": True, "authentication": True, "bookorbit": False}}
 
     @app.post("/api/v1/auth/login")
     def login(request: Request, credentials: Credentials):
@@ -125,6 +151,29 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="strict")
         return response
 
+    @app.get("/api/v1/downloads")
+    def jobs(request: Request, status: Literal["queued", "paused", "canceled"] | None = None,
+             limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0)):
+        require(request)
+        return queue.list_jobs(db_path, status, limit, offset)
+
+    @app.post("/api/v1/downloads", status_code=201)
+    def add_job(request: Request, job: NewJob):
+        require(request)
+        require_json(request)
+        return queue.create(db_path, job.source_url, job.title.strip(), job.format)
+
+    @app.get("/api/v1/downloads/{job_id}")
+    def job_info(request: Request, job_id: str):
+        require(request)
+        return queue.get(db_path, job_id)
+
+    @app.post("/api/v1/downloads/{job_id}/{action}")
+    def change_job(request: Request, job_id: str, action: Literal["pause", "resume", "cancel"]):
+        require(request)
+        require_json(request)
+        return queue.transition(db_path, job_id, action)
+
     @app.get("/login", include_in_schema=False)
     def login_page(request: Request):
         if auth.valid(db_path, request.cookies.get(COOKIE)):
@@ -141,8 +190,7 @@ document.getElementById('login').onsubmit=async e=>{e.preventDefault();const msg
     def home(request: Request):
         if not auth.valid(db_path, request.cookies.get(COOKIE)):
             return RedirectResponse("/login", status_code=303)
-        return page("""<h2>Панель управления</h2><p>Пользователь: admin</p><p>Загрузки и BookOrbit пока недоступны.</p><p><a href="/api/v1/health">Состояние API</a> · <a href="/api/v1/info">Информация</a></p><button id="logout">Выйти</button><p id="msg" role="status"></p>
-<script>document.getElementById('logout').onclick=async()=>{try{const r=await fetch('/api/v1/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});if(r.ok){location.replace('/login');return}}catch{}document.getElementById('msg').textContent='Не удалось выйти';};</script>""")
+        return page(DASHBOARD)
 
     return app
 
