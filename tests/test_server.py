@@ -132,7 +132,8 @@ class ServerTests(unittest.TestCase):
                 payload={"source_url":"https://example.org/a.epub","format":"epub","provider":"direct"}
                 self.assertTrue(client.get("/api/v1/providers").json()["direct"]["enabled"])
                 self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,201)
-                self.assertEqual(client.post("/api/v1/downloads",json={**payload,"provider":"pending"}).status_code,201)
+                self.assertEqual(client.post("/api/v1/downloads",json={**payload,"provider":"pending"}).status_code,409)
+                self.assertEqual(client.post("/api/v1/downloads",json={**payload,"source_url":"https://example.org/pending.epub","provider":"pending"}).status_code,201)
                 self.assertIsNotNone(queue.claim(path / "yabooks.sqlite3",("direct",)))
                 self.assertIsNone(queue.claim(path / "yabooks.sqlite3",("direct",)))
 
