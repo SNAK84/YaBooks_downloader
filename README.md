@@ -2,7 +2,7 @@
 
 Форк [Rennats/YaBooks_downloader](https://github.com/Rennats/YaBooks_downloader) с дополнительными форматами аудиокниг, поддержкой запуска на Debian без графического окружения и улучшениями безопасности.
 
-**Серверная версия 2.0.0-alpha.19 (ветка `v2`).** Главный раздел — Яндекс Книги; OPDS и BookOrbit являются дополнительными возможностями.
+**Серверная версия 2.0.0-alpha.19.1 (ветка `v2`).** Главный раздел — Яндекс Книги; OPDS и BookOrbit являются дополнительными возможностями.
 
 Для серверной установки используется один `compose.yaml`. Скопируйте `.env.example` в `.env`, настройте локальный адрес и пути, затем выполните `docker compose pull` и `docker compose up -d --no-build`. См. [инструкцию REFACTOR-001](docs/REFACTOR-001.md). Возможности CLI 1.0.0 ниже относятся к ветке `main`, а не к текущему веб-интерфейсу.
 
@@ -168,5 +168,6 @@ git config --global --add safe.directory /mnt/Source/YaBooks_downloader
 Исходная реализация: [Rennats/YaBooks_downloader](https://github.com/Rennats/YaBooks_downloader), основанная на [kettle017/RU_Bookmate_downloader](https://github.com/kettle017/RU_Bookmate_downloader).
 
 
-### Yandex ID device authorization (optional)
-Configure `YABOOKS_OAUTH_CLIENT_ID` and, if required, `YABOOKS_OAUTH_CLIENT_SECRET` in the local `.env` using a registered OAuth client that you control and that has the required service permissions. Keep `.env` private. In Settings → Yandex account, select browser sign-in, enter the displayed device code on the official Yandex page and confirm. No password or access token passes through the browser in this flow. Manual token entry remains available. Compatibility of a newly registered client with Yandex Books is not verified; ordinary Yandex ID scopes alone may not grant Books access. See `docs/AUTH-002.md`.
+
+### Авторизация Яндекс ID в веб-интерфейсе
+В настройках аккаунта нажмите «Войти через Яндекс ID», откройте официальную страницу, подтвердите доступ и вставьте итоговый URL только в поле YaBooks. Программа проверяет адрес перенаправления и state, сохраняет токен в закрытом файле. Используется публичный Client ID первой версии, если его использование разрешено владельцем приложения; для собственного клиента можно задать YABOOKS_OAUTH_CLIENT_ID и зарегистрировать redirect URI https://oauth.yandex.ru/verification_code. Ручной ввод токена сохранён. Не публикуйте итоговый URL. Полностью автоматический захват адреса внешней вкладки браузером не поддерживается. HTTP использовать только в доверенной LAN. Реальная совместимость требует проверки.

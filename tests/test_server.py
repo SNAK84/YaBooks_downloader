@@ -1375,3 +1375,59 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(client.post(url+"start",json={}).status_code,422)
                 self.assertEqual(client.post(url+"start",json={},headers={"sec-fetch-site":"cross-site"}).status_code,403)
                 self.assertEqual(client.post(url+"cancel",json={}).json(),{"status":"canceled"})
+
+
+    def test_implicit_flow_state_and_redirect_validation(self):
+        from unittest.mock import patch
+        from urllib.parse import urlsplit,parse_qs,urlencode
+        from server import yandex,yandex_oauth
+        with tempfile.TemporaryDirectory() as tmp:
+            tokenfile=Path(tmp)/"secrets"/"yandex"/"token.txt"
+            flow=yandex_oauth.ImplicitFlow()
+            with patch.dict("os.environ",{"YABOOKS_OAUTH_CLIENT_ID":"","YABOOKS_YANDEX_ENABLED":"1"}),patch.object(yandex,"TOKEN",tokenfile):
+                self.assertTrue(yandex_oauth.implicit_available())
+                result=flow.start("local-admin")
+                params=parse_qs(urlsplit(result["authorization_url"]).query)
+                self.assertEqual(params["response_type"],["token"])
+                self.assertEqual(params["client_id"],[yandex_oauth.LEGACY_CLIENT_ID])
+                state=params["state"][0]
+                fragment=urlencode({"access_token":"synthetic-access","state":state,"token_type":"bearer"})
+                good="https://"+yandex_oauth.LEGACY_REDIRECT_HOST+"/#"+fragment
+                for invalid in ("https://example.org/#"+fragment,"https://"+yandex_oauth.LEGACY_REDIRECT_HOST+".evil.example/#"+fragment,good.replace(state,"wrong")):
+                    with self.assertRaisesRegex(yandex.AdapterError,"oauth_invalid_response"):
+                        flow.finish("local-admin",invalid)
+                with self.assertRaisesRegex(yandex.AdapterError,"oauth_no_attempt"):
+                    flow.finish("another-admin",good)
+                self.assertFalse(tokenfile.exists())
+                self.assertEqual(flow.finish("local-admin",good),{"status":"completed"})
+                self.assertEqual(yandex.read_token(),"synthetic-access")
+                with self.assertRaisesRegex(yandex.AdapterError,"oauth_no_attempt"):
+                    flow.finish("local-admin",good)
+
+    def test_implicit_flow_custom_client_and_cancel(self):
+        from unittest.mock import patch
+        from urllib.parse import urlsplit,parse_qs
+        from server import yandex,yandex_oauth
+        flow=yandex_oauth.ImplicitFlow()
+        with patch.dict("os.environ",{"YABOOKS_OAUTH_CLIENT_ID":"own-client","YABOOKS_YANDEX_ENABLED":"1"}):
+            result=flow.start("admin")
+            params=parse_qs(urlsplit(result["authorization_url"]).query)
+            self.assertEqual(params["redirect_uri"],["https://oauth.yandex.ru/verification_code"])
+            flow.cancel("admin")
+            with self.assertRaisesRegex(yandex.AdapterError,"oauth_no_attempt"):
+                flow.finish("admin","invalid")
+
+    def test_implicit_api_rejects_unauthenticated_and_cross_site(self):
+        from unittest.mock import patch
+        from server import yandex_oauth
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with TestClient(create_app(root)) as client:
+                url="/api/v1/yandex/implicit/"
+                self.assertEqual(client.post(url+"start",json={}).status_code,401)
+                set_password(root/"yabooks.sqlite3",PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                self.assertEqual(client.post(url+"finish",json={"result_url":"secret"},headers={"sec-fetch-site":"cross-site"}).status_code,403)
+                response=client.post(url+"finish",json={"result_url":"secret"})
+                self.assertEqual(response.status_code,422)
+                self.assertNotIn("secret",response.text)

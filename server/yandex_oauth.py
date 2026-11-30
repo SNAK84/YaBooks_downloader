@@ -4,6 +4,8 @@ import hmac
 import json
 import os
 import re
+import secrets
+from urllib.parse import urlsplit, urlencode, parse_qs
 import threading
 import time
 import httpx
@@ -136,4 +138,89 @@ class DeviceFlow:
             if not yandex.valid_token(token) or str(d.get("token_type","")).lower()!="bearer":
                 raise yandex.AdapterError("oauth_invalid_response")
             yandex.save_token(token)
+            return {"status":"completed"}
+
+
+# Public OAuth application identifier used by the original CLI. Use only
+# where the application owner permits this authorization flow.
+LEGACY_CLIENT_ID="4483e97bab6e486a9822973109a14d05"
+LEGACY_REDIRECT_HOST="yx"+LEGACY_CLIENT_ID+".oauth.yandex.ru"
+
+
+def implicit_client():
+    value=os.environ.get("YABOOKS_OAUTH_CLIENT_ID","").strip() or LEGACY_CLIENT_ID
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}",value):
+        raise yandex.AdapterError("oauth_not_configured")
+    return value
+
+
+def implicit_available():
+    try:
+        implicit_client()
+        return yandex.enabled()
+    except yandex.AdapterError:
+        return False
+
+
+class ImplicitFlow:
+    """User-mediated import of the OAuth result, never browser interception."""
+    def __init__(self):
+        self.lock=threading.RLock()
+        self.pending=None
+
+    def cancel(self,session=None):
+        with self.lock:
+            if session is None or self.pending and hmac.compare_digest(self.pending["owner"],DeviceFlow.owner(session)):
+                self.pending=None
+
+    def start(self,session):
+        if not implicit_available():
+            raise yandex.AdapterError("oauth_not_configured")
+        client=implicit_client()
+        state=secrets.token_urlsafe(32)
+        params={"response_type":"token","client_id":client,"state":state}
+        if client!=LEGACY_CLIENT_ID:
+            params["redirect_uri"]="https://oauth.yandex.ru/verification_code"
+        with self.lock:
+            self.pending={"owner":DeviceFlow.owner(session),"state":state,"expires":time.monotonic()+600,"client":client}
+        return {"authorization_url":BASE+"/authorize?"+urlencode(params),"expires_in":600}
+
+    def finish(self,session,result_url):
+        with self.lock:
+            p=self.pending
+            if not p or not hmac.compare_digest(p["owner"],DeviceFlow.owner(session)):
+                raise yandex.AdapterError("oauth_no_attempt")
+            if time.monotonic()>=p["expires"]:
+                self.pending=None
+                raise yandex.AdapterError("oauth_expired")
+            if not yandex.enabled() or implicit_client()!=p["client"]:
+                self.pending=None
+                raise yandex.AdapterError("oauth_not_configured")
+            try:
+                if not isinstance(result_url,str) or not 1<=len(result_url)<=8192 or not result_url.isascii() or any(ord(ch)<=32 or ord(ch)==127 for ch in result_url) or chr(92) in result_url:
+                    raise ValueError()
+                url=urlsplit(result_url)
+                if url.scheme!="https" or url.port not in (None,443) or url.username or url.password or url.query:
+                    raise ValueError()
+                legacy=p["client"]==LEGACY_CLIENT_ID and url.hostname==LEGACY_REDIRECT_HOST
+                verification=url.hostname=="oauth.yandex.ru" and url.path=="/verification_code"
+                if not (legacy or verification):
+                    raise ValueError()
+                fields=parse_qs(url.fragment,keep_blank_values=True,strict_parsing=True,max_num_fields=16)
+                states=fields.get("state",[])
+                if len(states)!=1 or not hmac.compare_digest(states[0],p["state"]):
+                    raise ValueError()
+                if "error" in fields:
+                    self.pending=None
+                    raise yandex.AdapterError("oauth_denied")
+                tokens=fields.get("access_token",[])
+                if len(tokens)!=1 or not yandex.valid_token(tokens[0]):
+                    raise ValueError()
+                types=fields.get("token_type",["bearer"])
+                if len(types)!=1 or types[0].lower()!="bearer":
+                    raise ValueError()
+            except (ValueError,TypeError):
+                raise yandex.AdapterError("oauth_invalid_response") from None
+            yandex.save_token(tokens[0])
+            self.pending=None
             return {"status":"completed"}
