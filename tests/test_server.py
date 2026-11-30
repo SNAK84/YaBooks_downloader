@@ -1759,6 +1759,9 @@ class ServerTests(unittest.TestCase):
             initialize(db)
             self.assertEqual(progress.attach(db,queue.get(db,j["id"]))["audio_result"],actual)
             self.assertIn("Результат обработки",DASHBOARD)
+            result_ui=DASHBOARD.split("function audioResult(",1)[1].split("function audioActions(",1)[0]
+            self.assertIn("root.className='audioresult'",result_ui)
+            self.assertNotIn("root.className='liveprogress'",result_ui)
 
     def test_render_resume_reuses_only_verified_completed_chapters(self):
         from unittest.mock import patch
