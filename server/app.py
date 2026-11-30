@@ -16,7 +16,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.18"
+VERSION = "2.0.0-alpha.18.1"
 SCHEMA_VERSION = 9
 
 
@@ -207,7 +207,7 @@ body:has(.workspace)>small{font-size:12px}
 .workspace .pager{justify-content:flex-end}
 @media(max-width:740px){.workspace .layout{display:block}.workspace nav .navlabel{display:none}.workspace nav button{flex:1 1 135px}.workspace #jobs .jobcard{grid-template-columns:64px minmax(0,1fr);gap:10px;padding:10px}.workspace .jobart{width:64px;height:86px}.workspace .inputrow button{width:100%}.workspace .stats{gap:5px}.workspace .stat{padding:8px}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.18 · UI-003</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.18.1 · UI-003</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
