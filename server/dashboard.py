@@ -93,17 +93,49 @@ function chooseMatchingProfile(format){profileTouched=true;const current=profile
 $('profile').onchange=()=>{profileTouched=true;applyProfile($('profile').value)};
 for(const key of ['provider','format'])$(key).onchange=()=>{profileTouched=true;const p=profileData.items.find(p=>p.id===$('profile').value);if(p&&($('provider').value!=='direct'||$('format').value!==p.format))applyProfile('');syncYandex()};
 function renderProfileDefaults(){const sel=$('defaultprofile');sel.replaceChildren(option('','Нет (ручная настройка)'));for(const p of profileDraft.items)sel.append(option(p.id,p.name||p.id));sel.value=profileDraft.default_id||''}
-function renderProfileEditor(){const root=$('profilelist');root.replaceChildren();for(const p of profileDraft.items){const box=document.createElement('section');const label=document.createElement('label');label.textContent='Название';const name=document.createElement('input');name.maxLength=100;name.value=p.name;name.oninput=()=>{p.name=name.value;renderProfileDefaults()};label.append(name);const fmtLabel=document.createElement('label');fmtLabel.textContent='Формат';const fmt=document.createElement('select');fmt.append(option('epub','EPUB'),option('cbz','CBZ'));fmt.value=p.format;fmt.onchange=()=>p.format=fmt.value;fmtLabel.append(fmt);const checkLabel=document.createElement('label');const check=document.createElement('input');check.type='checkbox';check.checked=p.skip_completed;check.onchange=()=>p.skip_completed=check.checked;checkLabel.append(check,document.createTextNode(' Не создавать повторное задание для уже скачанной книги'));const del=document.createElement('button');del.type='button';del.textContent='Удалить профиль';del.onclick=()=>{profileDraft.items=profileDraft.items.filter(x=>x!==p);if(profileDraft.default_id===p.id)profileDraft.default_id=null;renderProfileEditor()};const dup=document.createElement('button');dup.type='button';dup.textContent='Дублировать';dup.disabled=profileDraft.items.length>=30;dup.onclick=()=>{if(profileDraft.items.length>=30)return;profileDraft.items.push({...p,id:newProfileId(profileDraft.items,'custom-'),name:uniqueProfileName(profileDraft.items,p.name+' — копия')});renderProfileEditor()};box.append(label,fmtLabel,checkLabel,dup,del);root.append(box)}renderProfileDefaults();$('newprofile').disabled=profileDraft.items.length>=30}
+function renderProfileEditor(openId=''){
+ const root=$('profilelist');root.replaceChildren();
+ for(const p of profileDraft.items){
+  const box=document.createElement('details');box.className='profilecard';box.open=p.id===openId;
+  const summary=document.createElement('summary'),headline=document.createElement('strong'),meta=document.createElement('small');
+  function updateSummary(){headline.textContent=p.name||'Без названия';meta.textContent=p.format.toUpperCase()+' · '+(p.skip_completed?'Без повторных загрузок':'Повторные загрузки разрешены')}
+  updateSummary();summary.append(headline,meta);box.append(summary);
+  const grid=document.createElement('div');grid.className='fieldgrid';
+  const label=document.createElement('label');label.textContent='Название';const name=document.createElement('input');name.maxLength=100;name.value=p.name;name.oninput=()=>{p.name=name.value;updateSummary();renderProfileDefaults()};label.append(name);
+  const [fmtLabel]=profileSelect('Формат',[['epub','EPUB'],['cbz','CBZ']],p.format,v=>{p.format=v;updateSummary()});grid.append(label,fmtLabel);box.append(grid);
+  const checkLabel=document.createElement('label');const check=document.createElement('input');check.type='checkbox';check.checked=p.skip_completed;check.onchange=()=>{p.skip_completed=check.checked;updateSummary()};checkLabel.append(check,document.createTextNode(' Не создавать повторное задание для уже скачанной книги'));box.append(checkLabel);
+  const dup=document.createElement('button');dup.type='button';dup.textContent='Дублировать';dup.disabled=profileDraft.items.length>=30;dup.onclick=()=>{if(profileDraft.items.length>=30)return;const id=newProfileId(profileDraft.items,'custom-');profileDraft.items.push({...p,id,name:uniqueProfileName(profileDraft.items,p.name+' — копия')});renderProfileEditor(id)};
+  const del=document.createElement('button');del.type='button';del.className='danger';del.textContent='Удалить';del.onclick=()=>{if(!confirm('Удалить профиль после сохранения? Задания и файлы не изменятся.'))return;profileDraft.items=profileDraft.items.filter(x=>x!==p);if(profileDraft.default_id===p.id)profileDraft.default_id=null;renderProfileEditor()};
+  box.append(dup,del);root.append(box)
+ }
+ if(!profileDraft.items.length){const empty=document.createElement('p');empty.className='muted';empty.textContent='Нет профилей. Можно добавить новый или использовать ручную настройку.';root.append(empty)}
+ renderProfileDefaults();$('newprofile').disabled=profileDraft.items.length>=30
+}
 $('defaultprofile').onchange=()=>profileDraft.default_id=$('defaultprofile').value||null;
-$('newprofile').onclick=()=>{if(profileDraft.items.length>=30)return;let i=1;while(profileDraft.items.some(p=>p.id==='custom-'+i))i++;profileDraft.items.push({id:'custom-'+i,name:uniqueProfileName(profileDraft.items,'Новый профиль '+i),format:'epub',skip_completed:true});renderProfileEditor()};
+$('newprofile').onclick=()=>{if(profileDraft.items.length>=30)return;let i=1;while(profileDraft.items.some(p=>p.id==='custom-'+i))i++;profileDraft.items.push({id:'custom-'+i,name:uniqueProfileName(profileDraft.items,'Новый профиль '+i),format:'epub',skip_completed:true});renderProfileEditor('custom-'+i)};
 function setProfileData(d){profileData=d;profileDraft=JSON.parse(JSON.stringify(d));renderProfileSelect();renderProfileEditor();profileReady=true;$('saveprofiles').disabled=false;applyInitialProfile()}
 $('saveprofiles').onclick=async()=>{const b=$('saveprofiles');b.disabled=true;try{const d=await api('/api/v1/settings/profiles',profileDraft);setProfileData(d);if($('profile').value)applyProfile($('profile').value);else $('profilehint').textContent='';$('profilemsg').textContent='Профили сохранены'}catch(e){$('profilemsg').textContent=e.message}finally{b.disabled=false}};
 loadAudioPresets().catch(e=>{$('audioprofilemsg').textContent=e.message;$('yandexmsg').textContent='Не удалось загрузить аудиопрофили';});api('/api/v1/profiles').then(setProfileData).catch(e=>$('profilemsg').textContent=e.message);
 const catalogOptions=new Map();
 async function refreshCatalogOptions(){const d=await api('/api/v1/catalogs');const selected=$('catalog').value;catalogOptions.clear();$('catalog').replaceChildren();for(const c of d.items){catalogOptions.set(c.id,c);const o=document.createElement('option');o.value=c.id;o.textContent=c.name;$('catalog').append(o)}if(catalogOptions.has(selected))$('catalog').value=selected;else if(!d.items.length)$('catalogmsg').textContent='Каталоги не настроены';}
 let configRows=[];
-function renderSettings(){const root=$('catalogsettings');root.replaceChildren();for(const item of configRows){const box=document.createElement('section');for(const [key,label,max] of [['id','ID каталога',40],['name','Название',100],['url','HTTPS адрес OPDS',4096],['search_template','Шаблон поиска ({searchTerms})',4096]]){const l=document.createElement('label');l.textContent=label;const input=document.createElement('input');input.style.width='95%';input.maxLength=max;input.value=item[key]||'';input.oninput=()=>item[key]=input.value;l.append(input);box.append(l)}const b=document.createElement('button');b.type='button';b.textContent='Удалить каталог';b.onclick=()=>{configRows=configRows.filter(x=>x!==item);renderSettings()};box.append(b);root.append(box)}$('newcatalog').disabled=configRows.length>=20}
-$('newcatalog').onclick=()=>{if(configRows.length<20){configRows.push({id:'',name:'',url:'',search_template:''});renderSettings()}};
+function renderSettings(openItem=null){
+ const root=$('catalogsettings');root.replaceChildren();
+ for(const item of configRows){
+  const box=document.createElement('details');box.className='profilecard catalogcard';box.open=item===openItem;
+  const summary=document.createElement('summary'),headline=document.createElement('strong'),meta=document.createElement('small');
+  function updateSummary(){headline.textContent=item.name||'Новый каталог';let host='';try{host=new URL(item.url).hostname}catch{}meta.textContent=(host||'Адрес не задан')+' · '+(item.search_template?'Шаблон поиска':'Автопоиск')}
+  updateSummary();summary.append(headline,meta);box.append(summary);
+  const grid=document.createElement('div');grid.className='fieldgrid';
+  for(const [key,label,max] of [['name','Название',100],['id','ID каталога',40],['url','HTTPS адрес OPDS',4096],['search_template','Шаблон поиска ({searchTerms})',4096]]){
+   const l=document.createElement('label');l.textContent=label;if(key==='url'||key==='search_template')l.className='widefield';const input=document.createElement('input');input.maxLength=max;input.value=item[key]||'';input.oninput=()=>{item[key]=input.value;updateSummary()};l.append(input);grid.append(l)
+  }
+  box.append(grid);const b=document.createElement('button');b.type='button';b.className='danger';b.textContent='Удалить каталог';b.onclick=()=>{if(!confirm('Удалить каталог после сохранения? Скачанные файлы останутся.'))return;configRows=configRows.filter(x=>x!==item);renderSettings()};box.append(b);root.append(box)
+ }
+ if(!configRows.length){const empty=document.createElement('p');empty.className='muted';empty.textContent='Каталоги не настроены.';root.append(empty)}
+ $('newcatalog').disabled=configRows.length>=20
+}
+$('newcatalog').onclick=()=>{if(configRows.length<20){const item={id:'',name:'',url:'',search_template:''};configRows.push(item);renderSettings(item)}};
 $('savecatalogs').onclick=async()=>{const b=$('savecatalogs');if(searching)return;b.disabled=true;try{const items=configRows.map(c=>Object.fromEntries(Object.entries(c).map(([k,v])=>[k,v.trim()])));const d=await api('/api/v1/settings/catalogs',{items});configRows=d.items;renderSettings();await refreshCatalogOptions();current=null;history=[];$('catalogback').disabled=true;$('books').replaceChildren();$('catalogpages').replaceChildren();$('catalogmsg').textContent='';$('settingsmsg').textContent='Настройки сохранены';}catch(e){$('settingsmsg').textContent=e.message}finally{b.disabled=false}};
 api('/api/v1/settings/catalogs').then(d=>{configRows=d.items;renderSettings();$('savecatalogs').disabled=false}).catch(e=>$('settingsmsg').textContent=e.message);
 refreshCatalogOptions().catch(e=>$('catalogmsg').textContent=e.message);

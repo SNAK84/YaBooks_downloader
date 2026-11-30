@@ -1,0 +1,2 @@
+# alpha.18.4 — compact settings
+Electronic/CBZ profiles and OPDS catalogs now use the same collapsed details/summary pattern as audio presets. Summary contains profile name, format and repeat policy, or catalog name, host and search mode. New and duplicated entries open automatically, existing ones are collapsed. Editing stays local until Save, with confirmation before removing entries. All previously saved settings and API contracts remain unchanged. No database or download engine change. Static UI regression and existing CI tests; live mobile acceptance pending.

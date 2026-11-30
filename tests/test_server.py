@@ -1321,3 +1321,16 @@ class ServerTests(unittest.TestCase):
         self.assertGreater(html.index('id="audioprofilelist"'),html.index('id="tab-settings"'))
         self.assertGreater(html.index('id="defaultaudioprofile"'),html.index('id="tab-settings"'))
         self.assertNotIn('id="saveaudiopreset"',html)
+
+
+    def test_compact_settings_editors(self):
+        from server.dashboard import DASHBOARD
+        for start,end in (("function renderProfileEditor(","$('defaultprofile').onchange"),
+                          ("function renderSettings(","$('savecatalogs').onclick")):
+            editor=DASHBOARD.split(start,1)[1].split(end,1)[0]
+            self.assertIn("document.createElement('details')",editor)
+            self.assertIn("document.createElement('summary')",editor)
+            self.assertIn("box.open=",editor)
+            self.assertIn("updateSummary",editor)
+        self.assertIn("renderProfileEditor('custom-'+i)",DASHBOARD)
+        self.assertIn("renderSettings(item)",DASHBOARD)
