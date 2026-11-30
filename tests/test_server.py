@@ -552,3 +552,54 @@ class ServerTests(unittest.TestCase):
                 client.cookies.set(COOKIE,token)
                 self.assertEqual(client.get("/api/v1/profiles").json(),config)
                 self.assertIn('id="profile"',client.get("/").text)
+
+
+    def test_integration_key_scope_and_export(self):
+        from server import integration, queue
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            drop=path/"drop"
+            drop.mkdir()
+            with TestClient(create_app(path)) as client:
+                db=path/"yabooks.sqlite3"
+                self.assertEqual(client.get("/api/v1/integration/catalogs").status_code,401)
+                self.assertEqual(client.post("/api/v1/settings/integration/key",json={}).status_code,401)
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                key=client.post("/api/v1/settings/integration/key",json={}).json()["key"]
+                with sqlite3.connect(db) as conn:
+                    self.assertNotEqual(conn.execute("SELECT value FROM metadata WHERE key='integration_key'").fetchone()[0],key)
+                headers={"Authorization":"Bearer "+key}
+                private=queue.create(db,"https://example.org/private.epub","Private","epub")
+                client.cookies.clear()
+                self.assertEqual(client.get("/api/v1/integration/catalogs",headers=headers).status_code,200)
+                self.assertEqual(client.get("/api/v1/settings/integration",headers=headers).status_code,401)
+                self.assertEqual(client.get("/api/v1/integration/jobs/"+private["id"],headers=headers).status_code,404)
+                with patch("server.engine.allowed_hosts",return_value={"example.org"}):
+                    res=client.post("/api/v1/integration/jobs",headers=headers,json={"source_url":"https://example.org/authorized.epub","title":"Sample","format":"epub","provider":"direct"})
+                self.assertEqual(res.status_code,201)
+                job=res.json()
+                url="/api/v1/integration/jobs/"+job["id"]
+                self.assertEqual(client.get(url,headers=headers).status_code,200)
+                self.assertEqual(client.post(url+"/export",headers=headers,json={}).status_code,409)
+                queue.claim(db)
+                original=path/"results"/(job["id"]+".epub")
+                original.write_bytes(b"test fixture")
+                queue.finish(db,job["id"],"completed",original.stat().st_size)
+                with patch.object(integration,"export_dir",return_value=drop):
+                    self.assertEqual(client.post(url+"/export",headers=headers,json={}).status_code,200)
+                    first=client.get(url,headers=headers).json()["export"]
+                    target=drop/first["filename"]
+                    self.assertEqual(target.read_bytes(),original.read_bytes())
+                    self.assertEqual(client.post(url+"/export",headers=headers,json={}).json()["already_exported"],True)
+                    target.unlink()
+                    self.assertTrue(client.post(url+"/export",headers=headers,json={}).json()["already_exported"])
+                    self.assertEqual(list(drop.iterdir()),[])
+                    self.assertTrue(original.exists())
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                replacement=client.post("/api/v1/settings/integration/key",json={}).json()["key"]
+                self.assertNotEqual(key,replacement)
+                self.assertEqual(client.get(url,headers=headers).status_code,401)
+                client.post("/api/v1/settings/integration/revoke",json={})
+                self.assertEqual(client.get(url,headers={"Authorization":"Bearer "+replacement}).status_code,401)

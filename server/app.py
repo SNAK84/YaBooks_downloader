@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from server import auth, queue, engine, opds, metadata, covers, profiles
+from server import auth, queue, engine, opds, metadata, covers, profiles, integration
 from server.dashboard import DASHBOARD
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -15,7 +15,7 @@ from pydantic import field_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.8"
+VERSION = "2.0.0-alpha.9"
 SCHEMA_VERSION = 5
 
 
@@ -36,6 +36,7 @@ def initialize(path: Path) -> None:
         queue.migrate(db)
         opds.seed_catalogs(db)
         profiles.seed(db)
+        integration.migrate(db)
         db.execute("PRAGMA user_version = 5")
 
 
@@ -127,7 +128,7 @@ body:has(.workspace)>section{padding:0;border:0}
 .workspace strong,.workspace small{overflow-wrap:anywhere}
 @media(max-width:740px){body:has(.workspace){margin:12px auto;padding:0 12px}.workspace .layout{display:block}.workspace nav{position:static;display:flex;flex-wrap:wrap;margin-bottom:12px}.workspace nav button{flex:1 1 100px;text-align:center}.workspace section,.workspace .panel{padding:12px}.workspace #jobs img{max-width:80px!important}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.8 · PROFILES-001</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.9 · BOOKORBIT-001</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -177,7 +178,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     def info(request: Request):
         require(request)
         return {"name": "YaBooks Downloader", "version": VERSION,
-                "features": {"downloads": bool(engine.allowed_hosts()), "queue": True, "authentication": True, "bookorbit": False}}
+                "features": {"downloads": bool(engine.allowed_hosts()), "queue": True, "authentication": True, "bookorbit": integration.export_dir() is not None}}
 
     @app.post("/api/v1/auth/login")
     def login(request: Request, credentials: Credentials):
@@ -214,6 +215,9 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     def add_job(request: Request, job: NewJob):
         require(request)
         require_json(request)
+        return create_job(job)
+
+    def create_job(job, external=False):
         preset = None
         if job.profile_id is not None:
             preset = next((p for p in profiles.load(db_path).items if p.id == job.profile_id), None)
@@ -231,7 +235,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
             except engine.ProviderError:
                 raise HTTPException(422, "Direct source not allowed") from None
         return queue.create(db_path, job.source_url, job.title.strip(), job.format, job.provider,
-                            skip_completed=bool(preset and preset.skip_completed))
+                            skip_completed=bool(preset and preset.skip_completed), integration=external)
 
     @app.get("/api/v1/downloads/{job_id}")
     def job_info(request: Request, job_id: str):
@@ -318,6 +322,61 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         require_json(request)
         return profiles.save(db_path, settings)
 
+    @app.get("/api/v1/settings/integration")
+    def integration_settings(request: Request):
+        require(request)
+        return {"key_configured":integration.key_status(db_path),"export_enabled":integration.export_dir() is not None}
+
+    @app.post("/api/v1/settings/integration/key")
+    def integration_key(request: Request):
+        require(request)
+        require_json(request)
+        return {"key":integration.rotate_key(db_path)}
+
+    @app.post("/api/v1/settings/integration/revoke")
+    def integration_revoke(request: Request):
+        require(request)
+        require_json(request)
+        integration.revoke_key(db_path)
+        return {"revoked":True}
+
+    @app.post("/api/v1/exports/{job_id}")
+    def export_job(request: Request, job_id: str):
+        require(request)
+        require_json(request)
+        return integration.export(db_path,job_id,integration.export_dir())
+
+    @app.get("/api/v1/integration/catalogs")
+    def external_catalogs(request: Request):
+        integration.require_key(db_path,request.headers.get("authorization"))
+        return catalog_list_data()
+
+    @app.get("/api/v1/integration/catalogs/{catalog_id}/books")
+    def external_search(request: Request,catalog_id: str,q: str=Query("",max_length=200),page_token: str | None=Query(None,max_length=12000)):
+        integration.require_key(db_path,request.headers.get("authorization"))
+        return catalog_books_data(catalog_id,q,page_token)
+
+    @app.post("/api/v1/integration/jobs",status_code=201)
+    def external_create(request: Request,job: NewJob):
+        integration.require_key(db_path,request.headers.get("authorization"))
+        require_json(request)
+        if job.provider!="direct" or job.format!="epub":
+            raise HTTPException(422,"Integration supports direct EPUB only")
+        return create_job(job,external=True)
+
+    @app.get("/api/v1/integration/jobs/{job_id}")
+    def external_status(request: Request,job_id: str):
+        integration.require_key(db_path,request.headers.get("authorization"))
+        job=integration.own_job(db_path,job_id)
+        return {**job,"export":integration.export_status(db_path,job_id)}
+
+    @app.post("/api/v1/integration/jobs/{job_id}/export")
+    def external_export(request: Request,job_id: str):
+        integration.require_key(db_path,request.headers.get("authorization"))
+        require_json(request)
+        integration.own_job(db_path,job_id)
+        return integration.export(db_path,job_id,integration.export_dir())
+
     @app.get("/api/v1/settings/catalogs")
     def get_catalog_settings(request: Request):
         require(request)
@@ -335,6 +394,9 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     @app.get("/api/v1/catalogs")
     def catalog_list(request: Request):
         require(request)
+        return catalog_list_data()
+
+    def catalog_list_data():
         try:
             return {"items":[{"id":c["id"],"name":c["name"],"search":bool(c["search_template"])} for c in opds.saved_catalogs(db_path).values()]}
         except engine.ProviderError as exc:
@@ -343,6 +405,9 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     @app.get("/api/v1/catalogs/{catalog_id}/books")
     def catalog_books(request: Request, catalog_id: str, q: str = Query("", max_length=200), page_token: str | None = Query(None, max_length=12000)):
         require(request)
+        return catalog_books_data(catalog_id,q,page_token)
+
+    def catalog_books_data(catalog_id,q,page_token):
         try:
             catalog = opds.saved_catalogs(db_path).get(catalog_id)
             if catalog is None:

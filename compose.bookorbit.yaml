@@ -1,0 +1,10 @@
+services:
+  yabooks:
+    environment:
+      YABOOKS_EXPORT_ENABLED: "1"
+    volumes:
+      - type: bind
+        source: ${YABOOKS_EXPORT_PATH:?Set YABOOKS_EXPORT_PATH to a dedicated POSIX import directory}
+        target: /bookorbit-drop
+        bind:
+          create_host_path: false

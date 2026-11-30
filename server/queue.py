@@ -37,7 +37,7 @@ def connect(path):
     return db
 
 
-def create(path, source_url, title, format, provider='pending', skip_completed=False):
+def create(path, source_url, title, format, provider='pending', skip_completed=False, integration=False):
     now = int(time.time())
     job_id = str(uuid4())
     try:
@@ -47,6 +47,8 @@ def create(path, source_url, title, format, provider='pending', skip_completed=F
                 raise HTTPException(409, "Completed job already exists")
             db.execute("INSERT INTO jobs(id,source_url,title,format,status,created_at,updated_at,provider) VALUES (?,?,?,?,?,?,?,?)",
                        (job_id, source_url, title, format, "queued", now, now, provider))
+            if integration:
+                db.execute("INSERT INTO integration_jobs VALUES (?)",(job_id,))
             return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
     except sqlite3.IntegrityError:
         raise HTTPException(409, "Active job already exists") from None
