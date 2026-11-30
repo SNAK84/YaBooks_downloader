@@ -381,7 +381,7 @@ class Worker:
             check()
             storage.publish(part,final,check)
             tick(True)
-            if not queue.finish(self.db,jid,"completed",size,metadata=details):
+            if not queue.finish(self.db,jid,"completed",size,metadata=details,audio_result=progress.audio_result(part)):
                 final.unlink(missing_ok=True)
         except Interrupted:
             tick(True)

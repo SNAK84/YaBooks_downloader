@@ -340,6 +340,7 @@ def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off",lim
     with context as temp:
         out=Path(temp)/("result."+("zip" if mode in ("m4a","mp3") else mode))
         env=audio_limits.child_env(limits)
+        env[progress.RESULT_ENV]="1"
         env.pop(resume_cache.ENV,None)
         env.pop(resume_cache.RENDER_ENV,None)
         if persistent is not None:
@@ -364,6 +365,8 @@ def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off",lim
             if not out.is_file() or out.is_symlink() or not 0 < out.stat().st_size <= (limits.output_bytes if is_audio else MAX_BYTES):
                 raise AdapterError("yandex_invalid_file")
             size=out.stat().st_size
+            if is_audio:
+                progress.capture_audio_result(target,out)
             os.replace(out,target)
             return size
         finally:
@@ -743,7 +746,8 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
                 pass
         def audio_progress(stage,**fields):
             report(stage,bytes_done=total,**fields)
-        audio.render(chapters,details,url,mode,target,cover,report=audio_progress,bitrate=bitrate,vbr=vbr)
+        result=audio.render(chapters,details,url,mode,target,cover,report=audio_progress,bitrate=bitrate,vbr=vbr)
+        progress.write_audio_result(target,result)
         return 0
 
 

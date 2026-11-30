@@ -10,6 +10,8 @@ FIELDS=("chapters_done","chapters_total","chapter","bytes_done","file_bytes","fi
 LOCK=threading.Lock()
 ACTIVE={}
 CLOCKS={}
+RESULTS={}
+RESULT_ENV="YABOOKS_AUDIO_RESULT_REPORT"
 
 
 def is_active(path):
@@ -36,6 +38,7 @@ def clean(data):
 
 def begin(path):
     with LOCK:
+        RESULTS.pop(str(path),None)
         ACTIVE[str(path)]={"stage":"starting"}
         CLOCKS[str(path)]={"started":time.monotonic(),"stage":"starting","base":0.0}
 
@@ -58,6 +61,41 @@ def end(path):
     with LOCK:
         ACTIVE.pop(str(path),None)
         CLOCKS.pop(str(path),None)
+        RESULTS.pop(str(path),None)
+
+
+def write_audio_result(target,data):
+    if os.environ.get(RESULT_ENV)!="1" or not isinstance(data,dict):
+        return
+    path=Path(target).parent/"audio-result.json"
+    try:
+        path.write_text(json.dumps(data,allow_nan=False),encoding="utf-8")
+    except (OSError,ValueError,TypeError):
+        pass
+
+
+def capture_audio_result(target,out,source_file_bytes=None):
+    from server import resume_cache
+    try:
+        data=resume_cache.read_record(Path(out).parent/"audio-result.json")
+        if data.get("result_bytes")!=Path(out).stat().st_size:
+            return
+        if source_file_bytes is not None:
+            data["source_file_bytes"]=source_file_bytes
+        if not all(type(data.get(k)) is int and data[k]>0 for k in ("source_audio_bytes","result_bytes","chapters")):
+            return
+        if not all(isinstance(data.get(k),dict) for k in ("source","result")):
+            return
+        with LOCK:
+            if str(target) in ACTIVE:
+                RESULTS[str(target)]=data
+    except (OSError,ValueError,TypeError):
+        pass
+
+
+def audio_result(path):
+    with LOCK:
+        return RESULTS.get(str(path))
 
 
 def fraction(data):
@@ -82,6 +120,10 @@ def fraction(data):
 
 
 def attach(db_path,job):
+    try:
+        job["audio_result"]=json.loads(job.get("audio_result") or "null")
+    except (ValueError,TypeError):
+        job["audio_result"]=None
     if job["status"] in ("paused","failed","queued"):
         from server import storage, resume_cache
         if resume_cache.persistent_job(job) and job.get("work_dir") and not job.get("restart_pending"):

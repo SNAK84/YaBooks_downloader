@@ -1,5 +1,6 @@
 """Persistent queue; no external network or file operations."""
 import sqlite3
+import json
 import os
 from pathlib import Path
 import time
@@ -31,7 +32,7 @@ def migrate(db):
         db.execute("INSERT INTO jobs(id,source_url,title,format,status,created_at,updated_at) SELECT id,source_url,title,format,status,created_at,updated_at FROM jobs_legacy")
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS jobs_active_unique ON jobs(source_url,format) WHERE status IN ('queued','paused','running')")
     cols = {r[1] for r in db.execute("PRAGMA table_info(jobs)")}
-    for column in ("book_title", "authors", "series", "series_index"):
+    for column in ("book_title", "authors", "series", "series_index", "audio_result"):
         if column not in cols:
             db.execute("ALTER TABLE jobs ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''")
     for column,definition in (("audio_quality","TEXT NOT NULL DEFAULT 'max'"),("audio_bitrate","INTEGER NOT NULL DEFAULT 0"),("batch_id","TEXT NOT NULL DEFAULT ''"),("audio_vbr","TEXT NOT NULL DEFAULT 'off'"),("source_job_id","TEXT NOT NULL DEFAULT ''"),("result_dir","TEXT NOT NULL DEFAULT ''"),("work_dir","TEXT NOT NULL DEFAULT ''"),("elapsed_ms","INTEGER NOT NULL DEFAULT 0"),("restart_pending","INTEGER NOT NULL DEFAULT 0")):
@@ -171,9 +172,11 @@ def claim(path, providers=("direct",),include_local=False):
         return dict(db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone())
 
 
-def finish(path, job_id, status, size=0, error="", metadata=None):
+def finish(path, job_id, status, size=0, error="", metadata=None,audio_result=None):
     with closing(connect(path)) as db, db:
         changed=db.execute("UPDATE jobs SET status=?,size_bytes=?,error=?,updated_at=? WHERE id=? AND status='running'", (status,size,error,int(time.time()),job_id)).rowcount
+        if changed and status=="completed" and audio_result:
+            db.execute("UPDATE jobs SET audio_result=? WHERE id=?",(json.dumps(audio_result,allow_nan=False),job_id))
         if changed and status == "completed" and metadata:
             db.execute("UPDATE jobs SET book_title=?,authors=?,series=?,series_index=? WHERE id=? AND status='completed'",
                        tuple(metadata[k] for k in ("book_title","authors","series","series_index"))+(job_id,))

@@ -1176,7 +1176,7 @@ class ServerTests(unittest.TestCase):
                 conn.execute("ALTER TABLE jobs DROP COLUMN audio_vbr")
                 conn.execute("PRAGMA user_version=7")
             initialize(db)
-            self.assertEqual(SCHEMA_VERSION,11)
+            self.assertEqual(SCHEMA_VERSION,12)
             self.assertEqual(queue.get(db,old["id"])["audio_bitrate"],96)
             self.assertEqual(queue.get(db,old["id"])["audio_vbr"],"off")
             data={"source_url":"https://books.yandex.ru/audiobooks/sample123","format":"m4a","provider":"yandex","audio_vbr":"high"}
@@ -1725,6 +1725,40 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(len(calls),4)
                 self.assertIn("/1.m4a",calls[-1])
                 self.assertNotIn("synthetic",(cache/"1.json").read_text())
+
+    def test_audio_result_persistence_and_real_measurements(self):
+        from server import prepare_audio as audio,queue,progress
+        from server.app import initialize
+        from server.dashboard import DASHBOARD
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            db=root/"yabooks.sqlite3"
+            initialize(db)
+            source=root/"source.m4a"
+            audio.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","sine=frequency=440:duration=1","-c:a","aac",str(source)])
+            out=root/"result.zip"
+            stats=audio.render([(1,"Chapter",source)],{},"","mp3",out,bitrate=96)
+            self.assertEqual(stats["source_audio_bytes"],source.stat().st_size)
+            self.assertEqual(stats["result_bytes"],out.stat().st_size)
+            self.assertEqual(stats["source"]["codecs"],["aac"])
+            self.assertEqual(stats["result"]["codecs"],["mp3"])
+            j=queue.create(db,"https://books.yandex.ru/audiobooks/sample123","Test","mp3","yandex")
+            queue.claim(db,("yandex",))
+            part=root/"work.part"
+            progress.begin(part)
+            try:
+                with patch.dict("os.environ",{progress.RESULT_ENV:"1"}):
+                    progress.write_audio_result(out,stats)
+                progress.capture_audio_result(part,out,source.stat().st_size)
+                actual=progress.audio_result(part)
+                self.assertEqual(actual["source_file_bytes"],source.stat().st_size)
+                self.assertTrue(queue.finish(db,j["id"],"completed",out.stat().st_size,audio_result=actual))
+            finally:
+                progress.end(part)
+            initialize(db)
+            self.assertEqual(progress.attach(db,queue.get(db,j["id"]))["audio_result"],actual)
+            self.assertIn("Результат обработки",DASHBOARD)
 
     def test_render_resume_reuses_only_verified_completed_chapters(self):
         from unittest.mock import patch

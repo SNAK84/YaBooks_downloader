@@ -137,8 +137,9 @@ def convert(path,source_mode,target,mode,bitrate,vbr,report=progress.noop,limits
             _,_,data=audio.probe(p)
             title=audio.text(data.get("format",{}).get("tags",{}).get("title"))
             chapters.append((n,title,p))
-        audio.render(chapters,details,audio.text(tags.get("source"),2048),mode,target,zip_field(z,"cover.jpg",8*1024**2),
+        result=audio.render(chapters,details,audio.text(tags.get("source"),2048),mode,target,zip_field(z,"cover.jpg",8*1024**2),
                      report=report,bitrate=bitrate,vbr=vbr,limits=limits)
+        progress.write_audio_result(target,result)
 
 
 def process(path,source_mode,target,mode,bitrate,vbr,check,limits=None):
@@ -159,6 +160,7 @@ def process(path,source_mode,target,mode,bitrate,vbr,check,limits=None):
         out=root/("result.m4b" if mode=="m4b" else "result.zip")
         event=root/"progress.json"
         env=audio_limits.child_env(limits)
+        env[progress.RESULT_ENV]="1"
         env.pop(resume_cache.RENDER_ENV,None)
         if persistent is not None:
             env[resume_cache.RENDER_ENV]=str(resume_cache.private_dir(persistent/"rendered",True))
@@ -180,6 +182,7 @@ def process(path,source_mode,target,mode,bitrate,vbr,check,limits=None):
                 raise audio.AudioError("audio_output_limit")
             check()
             size=out.stat().st_size
+            progress.capture_audio_result(target,out,Path(path).stat().st_size)
             out.replace(target)
             return size
         finally:

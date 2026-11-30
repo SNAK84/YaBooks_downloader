@@ -121,6 +121,22 @@ def encoding_args(mode,codec,bitrate=0,vbr="off"):
     return args
 
 
+def stream_stats(streams):
+    seconds=sum(duration for _,duration in streams)
+    rates=[]
+    for stream,duration in streams:
+        try:
+            rate=int(stream.get("bit_rate",0))
+        except (ValueError,TypeError):
+            rate=0
+        if rate>0:
+            rates.append((rate,duration))
+    return {"codecs":sorted({s["codec_name"] for s,_ in streams}),
+            "average_kbps":round(sum(rate*d for rate,d in rates)/seconds/1000,1)
+                if seconds and len(rates)==len(streams) else None,
+            "duration_seconds":round(seconds,2)}
+
+
 def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:None,bitrate=0,vbr="off",limits=None):
     """chapters: ordered (number, title, local path). No network access."""
     limits=limits or audio_limits.current()
@@ -155,6 +171,8 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
         cover_sha=hashlib.sha256(jpg or b'').hexdigest()
         output_bytes=0
         durations=[]
+        input_streams=[]
+        output_streams=[]
         width=max(2,len(str(len(chapters))))
         # For M4B use homogeneous AAC chapters and concatenate without another encoding.
         for number,title,path in chapters:
@@ -162,6 +180,7 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
                 raise AudioError("audio_disk_space")
             report("processing",chapters_done=len(outputs),chapters_total=len(chapters),chapter=number)
             stream,duration,_=probe(path)
+            input_streams.append((stream,duration))
             ext="m4a" if mode=="m4b" else mode
             out=root/f"{number:0{width}d}.{ext}"
             cmd=["ffmpeg","-nostdin","-v","error","-y","-protocol_whitelist","file,pipe","-i",str(path)]
@@ -184,7 +203,7 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
                     hit=cache.get(number,"."+ext,key)
                     if hit:
                         try:
-                            _,actual,_=probe(hit[0])
+                            result_stream,actual,_=probe(hit[0])
                             if abs(actual-duration)>1.0:
                                 hit=None
                         except AudioError:
@@ -195,7 +214,7 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
                 if cache:
                     cache.begin(number,"."+ext)
                 run(cmd+[str(out)])
-                _,actual,_=probe(out)
+                result_stream,actual,_=probe(out)
                 if abs(actual-duration)>1.0:
                     raise AudioError("audio_duration_mismatch")
                 if out.stat().st_size+output_bytes>limits.output_bytes:
@@ -219,6 +238,7 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
             if not audio_limits.has_space(root,limits):
                 raise AudioError("audio_disk_space")
             durations.append(actual)
+            output_streams.append((result_stream,actual))
             outputs.append(out)
             report("processing",chapters_done=len(outputs),chapters_total=len(chapters))
         report("packaging",chapters_done=len(outputs),chapters_total=len(chapters))
@@ -244,7 +264,8 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
                 cmd+=["-map","2:v:0","-c:v","copy","-disposition:v:0","attached_pic"]
             cmd+=args_tags(tags,tags["book_title"])
             run(cmd+["-f","mp4",str(target)],600)
-            _,duration,data=probe(target)
+            result_stream,duration,data=probe(target)
+            output_streams=[(result_stream,duration)]
             if len(data.get("chapters",[]))!=len(chapters) or abs(duration-sum(durations))>max(1.0,len(chapters)*.1):
                 raise AudioError("audio_duration_mismatch")
         else:
@@ -256,6 +277,9 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
                 z.writestr("metadata.json",json.dumps(tags,ensure_ascii=False))
         if not 0<target.stat().st_size<=limits.output_bytes:
             raise AudioError("audio_output_limit")
+        return {"source_audio_bytes":sum(sizes),"result_bytes":target.stat().st_size,
+                "chapters":len(chapters),"source":stream_stats(input_streams),
+                "result":stream_stats(output_streams)}
 
 
 def read_tags(path,mode):
