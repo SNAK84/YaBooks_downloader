@@ -448,3 +448,45 @@ class ServerTests(unittest.TestCase):
             with zipfile.ZipFile(path,"w") as z:
                 z.writestr("META-INF/container.xml",'<!DOCTYPE container [<!ENTITY x "bad">]><container>&x;</container>')
             self.assertFalse(any(metadata.read_epub(path).values()))
+
+
+    def test_local_cover_and_bulk_metadata(self):
+        import io
+        import zipfile
+        from PIL import Image
+        from server import queue, covers
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with TestClient(create_app(root)) as client:
+                db=root/"yabooks.sqlite3"
+                job=queue.create(db,"https://example.org/authorized.epub","","epub","direct")
+                queue.claim(db)
+                path=root/"results"/(job["id"]+".epub")
+                image=io.BytesIO()
+                Image.new("RGB",(800,1000),"blue").save(image,"PNG")
+                with zipfile.ZipFile(path,"w") as z:
+                    z.writestr("META-INF/container.xml",'<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>')
+                    z.writestr("OPS/book.opf",'<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Sample</dc:title><meta name="cover" content="c"/></metadata><manifest><item id="c" href="cover.png" media-type="image/png"/></manifest></package>')
+                    z.writestr("OPS/cover.png",image.getvalue())
+                original=path.read_bytes()
+                queue.finish(db,job["id"],"completed",len(original))
+                url="/api/v1/downloads/"+job["id"]+"/cover"
+                self.assertEqual(client.get(url).status_code,401)
+                self.assertEqual(client.post("/api/v1/metadata/refresh-batch",json={}).status_code,401)
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                result=client.get(url)
+                self.assertEqual(result.status_code,200)
+                self.assertEqual(result.headers["content-type"],"image/jpeg")
+                with Image.open(io.BytesIO(result.content)) as im:
+                    self.assertLessEqual(max(im.size),512)
+                self.assertEqual(len(list((root/"covers").glob("*.jpg"))),1)
+                self.assertEqual(client.get(url).content,result.content)
+                self.assertEqual(client.post("/api/v1/metadata/refresh-batch",json={},headers={"sec-fetch-site":"cross-site"}).status_code,403)
+                self.assertEqual(client.post("/api/v1/metadata/refresh-batch",json={}).json(),{"updated":1,"skipped":0,"next":None})
+                self.assertEqual(queue.get(db,job["id"])["book_title"],"Sample")
+                self.assertEqual(path.read_bytes(),original)
+                bad=root/"bad.epub"
+                with zipfile.ZipFile(bad,"w") as z:
+                    z.writestr("META-INF/container.xml", "<container/>")
+                self.assertIsNone(covers.extract(bad))

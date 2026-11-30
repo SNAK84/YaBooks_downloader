@@ -113,3 +113,9 @@ def update_metadata(path, job_id, metadata):
         db.execute("UPDATE jobs SET book_title=?,authors=?,series=?,series_index=? WHERE id=? AND status='completed'",
                    tuple(metadata[k] for k in ("book_title","authors","series","series_index"))+(job_id,))
     return get(path,job_id)
+
+
+def completed_epubs(path, after, limit):
+    with closing(connect(path)) as db:
+        rows = db.execute("SELECT * FROM jobs WHERE status='completed' AND format='epub' AND id>? ORDER BY id LIMIT ?", (after,limit)).fetchall()
+        return [dict(row) for row in rows]

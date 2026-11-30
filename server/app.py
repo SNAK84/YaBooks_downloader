@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from server import auth, queue, engine, opds, metadata
+from server import auth, queue, engine, opds, metadata, covers
 from server.dashboard import DASHBOARD
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -15,7 +15,7 @@ from pydantic import field_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.6"
+VERSION = "2.0.0-alpha.6.1"
 SCHEMA_VERSION = 5
 
 
@@ -95,7 +95,7 @@ def page(body):
     return HTMLResponse("""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>YaBooks Downloader</title>
 <style>:root{color-scheme:light dark;font-family:system-ui}body{max-width:720px;margin:48px auto;padding:0 20px}section{border:1px solid #8886;border-radius:12px;padding:24px}label{display:block;margin:12px 0 4px}input,button{font:inherit;padding:9px;border-radius:6px;border:1px solid #888}button{cursor:pointer;margin-top:12px}small{opacity:.7}</style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.6 · METADATA-001</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.6.1 · COVER-001</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -122,7 +122,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
         return response
 
     def require(request):
@@ -235,6 +235,37 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         if not any(data.values()):
             raise HTTPException(422,"Metadata unavailable")
         return queue.update_metadata(db_path,job_id,data)
+
+    @app.get("/api/v1/downloads/{job_id}/cover")
+    def result_cover(request: Request, job_id: str):
+        require(request)
+        job = queue.get(db_path, job_id)
+        if job["status"] != "completed" or job["format"] != "epub":
+            raise HTTPException(404, "Cover unavailable")
+        path = db_path.parent / "results" / (job["id"] + ".epub")
+        if not path.is_file():
+            raise HTTPException(404, "File missing")
+        target = covers.cached(path, db_path.parent / "covers")
+        if target is None:
+            raise HTTPException(404, "Cover unavailable")
+        return FileResponse(target, media_type="image/jpeg")
+
+    @app.post("/api/v1/metadata/refresh-batch")
+    def refresh_batch(request: Request, after: str = Query("", max_length=100)):
+        require(request)
+        require_json(request)
+        rows = queue.completed_epubs(db_path, after, 25)
+        updated = skipped = 0
+        for job in rows:
+            path = db_path.parent / "results" / (job["id"] + ".epub")
+            data = metadata.read_epub(path)
+            if any(data.values()):
+                queue.update_metadata(db_path, job["id"], data)
+                updated += 1
+            else:
+                skipped += 1
+        return {"updated": updated, "skipped": skipped,
+                "next": rows[-1]["id"] if len(rows) == 25 else None}
 
     @app.get("/api/v1/settings/catalogs")
     def get_catalog_settings(request: Request):
