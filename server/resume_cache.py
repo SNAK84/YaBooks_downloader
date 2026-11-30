@@ -7,6 +7,7 @@ import shutil
 import stat
 from pathlib import Path
 from uuid import UUID
+from urllib.parse import urlsplit, parse_qsl
 
 ENV="YABOOKS_RESUME_DIR"
 
@@ -64,9 +65,26 @@ def prepare(part):
     return root,attempt
 
 
-def identity(url,quality,token,n,title,link):
-    # Bind to the exact offered URL and current credential without storing either.
+def legacy_identity(url,quality,token,n,title,link):
     value=json.dumps([url,quality,token or "",n,title,link],ensure_ascii=True,separators=(",",":"))
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+# Known signing/authorization fields are not media variant identifiers.
+# Keep all unknown query fields (including bitrate, version, etc.).
+VOLATILE=frozenset(("sig","sign","signature","expires","expiration","exp","token",
+                    "access_token","auth_token","auth-token","policy","key-pair-id",
+                    "hdnea","hdnts","timestamp"))
+
+
+def identity(url,quality,token,n,title,link):
+    p=urlsplit(link)
+    query=sorted((key,value) for key,value in parse_qsl(p.query,keep_blank_values=True)
+                 if key.lower() not in VOLATILE and not key.lower().startswith(("x-amz-","x-goog-")))
+    # A fresh authorized listing is mandatory before lookup. The URL actually
+    # used for any network download is untouched, including its signature.
+    value=json.dumps(["v2",url,quality,token or "",n,title,p.scheme,p.hostname,
+                      p.port or 443,p.path,query],ensure_ascii=True,separators=(",",":"))
     return hashlib.sha256(value.encode()).hexdigest()
 
 
@@ -91,7 +109,7 @@ class Cache:
             raise ValueError("Invalid chapter")
         return self.root/(str(n)+ext),self.root/(str(n)+".json")
 
-    def get(self,n,ext,key):
+    def get(self,n,ext,key,legacy_key=None):
         path,record=self.paths(n,ext)
         try:
             fd=os.open(record,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
@@ -102,10 +120,12 @@ class Cache:
             if len(raw)>4096:
                 return None
             meta=json.loads(raw)
-            if not isinstance(meta,dict) or meta.get("identity")!=key:
+            if not isinstance(meta,dict) or meta.get("identity") not in (key,legacy_key) or not meta.get("identity"):
                 return None
             size,sha=digest(path)
             if size>0 and size==meta.get("size") and sha==meta.get("sha256"):
+                if meta["identity"]!=key:
+                    self.write_record(record,key,size,sha)
                 return path,size
         except (OSError,ValueError,TypeError):
             pass
@@ -127,6 +147,11 @@ class Cache:
         with temp.open("rb") as f:
             os.fsync(f.fileno())
         os.replace(temp,path)
+        self.write_record(record,key,size,sha)
+        return path
+
+    @staticmethod
+    def write_record(record,key,size,sha):
         marker=record.with_suffix(".tmp")
         marker.unlink(missing_ok=True)
         with marker.open("x",encoding="utf-8") as f:
@@ -134,4 +159,3 @@ class Cache:
             f.flush()
             os.fsync(f.fileno())
         os.replace(marker,record)
-        return path

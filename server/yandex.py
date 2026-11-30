@@ -666,7 +666,7 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
             for n,title,link in validated:
                 ext=Path(urlsplit(link).path).suffix.lower()
                 key=resume_cache.identity(url,quality,token,n,title,link)
-                hit=cache.get(n,ext,key)
+                hit=cache.get(n,ext,key,resume_cache.legacy_identity(url,quality,token,n,title,link))
                 if hit:
                     path,size=hit
                     if size>limits.chapter_bytes:

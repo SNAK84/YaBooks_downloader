@@ -401,7 +401,7 @@ class Worker:
             try:
                 state=queue.get(self.db,jid)["status"]
             except Exception:
-                state="canceled"
+                state=None
             if state in ("completed","canceled"):
                 resume_cache.cleanup_job(self.db,job)
         return True

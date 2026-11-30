@@ -1696,6 +1696,8 @@ class ServerTests(unittest.TestCase):
                 self.assertTrue((cache/"1.json").is_file())
                 self.assertFalse((cache/"2.json").exists())
                 fail=False
+                for track in client.api_get.return_value["tracks"]:
+                    track["offline"]["max_bit_rate"]["url"]=track["offline"]["max_bit_rate"]["url"].replace("sig=x","sig=renewed")
                 self.assertEqual(run(),0)
                 self.assertEqual(len(calls),3)
                 self.assertIn("/2.m4a",calls[-1])
@@ -1793,3 +1795,68 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(yandex.inspect_collection("https://books.yandex.ru/authors/name-author123",httpx.MockTransport(response))["items"],[])
         self.assertIn("check.checked=d.kind==='series'",DASHBOARD)
         self.assertIn("updateSelected()",DASHBOARD)
+
+
+    def test_resume_identity_preserves_media_variant_and_account(self):
+        from server import resume_cache as cache
+        url="https://books.yandex.ru/audiobooks/sample123"
+        def key(link,token="account",quality="max"):
+            return cache.identity(url,quality,token,1,"Chapter",link)
+        first="https://audio.bookmate.ru/a.m4a?bitrate=128&sig=old&expires=100"
+        second="https://audio.bookmate.ru/a.m4a?expires=200&sig=new&bitrate=128"
+        self.assertEqual(key(first),key(second))
+        for changed in (second.replace("128","64"),second.replace("/a.m4a","/b.m4a"),second.replace("audio.bookmate.ru","cdn.example.org")):
+            self.assertNotEqual(key(first),key(changed))
+        self.assertNotEqual(key(first),key(first,token="different"))
+        self.assertNotEqual(key(first),key(first,quality="min"))
+
+    def test_worker_pause_then_resume_with_renewed_signature(self):
+        import asyncio
+        from unittest.mock import Mock,AsyncMock,patch
+        from server import queue,storage,resume_cache,yandex,engine,prepare_audio
+        from server.app import initialize
+        url="https://books.yandex.ru/audiobooks/sample123"
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            db=root/"yabooks.sqlite3"
+            initialize(db)
+            (root/"results").mkdir()
+            j=queue.create(db,url,"Test","mp3","yandex")
+            client=Mock()
+            client.client.headers={"auth-token":"synthetic"}
+            client.api_get=AsyncMock()
+            calls=[]
+            attempt=0
+            def fake_fetch(source,target,check,mode,quality,bitrate,vbr,limits=None):
+                nonlocal attempt
+                attempt+=1
+                cache,work=resume_cache.prepare(target)
+                client.api_get.return_value={"tracks":[{"number":n,"title":str(n),"offline":{"max_bit_rate":{"url":f"https://audio.bookmate.ru/{n}.m3u8?sig={attempt}"}}} for n in (1,2,3)]}
+                def file_fetch(link,path,token,limit,on_bytes=None):
+                    calls.append(link)
+                    path.write_bytes(b"synthetic")
+                    if attempt==1 and "/2.m4a" in link:
+                        queue.transition(db,j["id"],"pause")
+                        check()
+                    return 9
+                def render(chapters,details,source,mode,target,*args,**kwargs):
+                    target.write_bytes(b"result")
+                with patch.dict("os.environ",{resume_cache.ENV:str(cache/"chapters")}),patch.object(yandex,"fetch_audio_file",side_effect=file_fetch),patch.object(prepare_audio,"render",side_effect=render):
+                    code=asyncio.run(yandex.export_audio(client,{"audiobook":{"can_be_read":True}},{"title":"Test"},source,target,mode,prepare_audio))
+                self.assertEqual(code,0)
+                return target.stat().st_size
+            with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"fetch",side_effect=fake_fetch),patch.object(prepare_audio,"validate"),patch.object(prepare_audio,"read_tags",return_value={}):
+                worker=engine.Worker(db,set())
+                self.assertTrue(worker.run_once())
+                paused=queue.get(db,j["id"])
+                self.assertEqual(paused["status"],"paused")
+                part=storage.work_file(db,paused)
+                cache=resume_cache.cache_path(part)
+                self.assertTrue((cache/"chapters"/"1.json").is_file())
+                queue.transition(db,j["id"],"resume")
+                self.assertTrue(worker.run_once())
+                self.assertEqual(queue.get(db,j["id"])["status"],"completed")
+                self.assertEqual(sum("/1.m4a" in link for link in calls),1)
+                self.assertEqual(sum("/2.m4a" in link for link in calls),2)
+                self.assertEqual(sum("/3.m4a" in link for link in calls),1)
+                self.assertFalse(cache.exists())
