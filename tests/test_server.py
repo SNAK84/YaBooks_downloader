@@ -1708,6 +1708,16 @@ class ServerTests(unittest.TestCase):
                 self.assertIn("/1.m4a",calls[-1])
                 self.assertNotIn("synthetic",(cache/"1.json").read_text())
 
+    def test_restart_action_visible_in_main_job_actions(self):
+        from server.dashboard import DASHBOARD
+        restart=DASHBOARD.split("const restart=document.createElement('button');",1)[1].split("if(['completed','failed','canceled']",1)[0]
+        self.assertIn("restart.textContent='Скачать заново'",restart)
+        self.assertIn("if(!confirm(",restart)
+        self.assertIn("'/restart'",restart)
+        self.assertIn("actions.insertBefore(restart,actions.lastElementChild)",restart)
+        self.assertNotIn("more.append(restart)",restart)
+        self.assertIn("if(['failed','paused'].includes(j.status)&&j.provider==='yandex'&&['m4a','mp3','m4b'].includes(j.format)&&!j.source_job_id)",DASHBOARD)
+
     def test_resume_transitions_and_elapsed(self):
         from server import queue,storage,resume_cache
         from server.app import initialize
