@@ -51,6 +51,13 @@ def has_space(path,settings,extra=0):
     return shutil.disk_usage(path).free>=settings.reserve_mib*MIB+max(0,extra)
 
 
+def available_cpus():
+    try:
+        return max(1,len(os.sched_getaffinity(0)))
+    except (AttributeError,OSError):
+        return max(1,os.cpu_count() or 1)
+
+
 def inspection_limits(settings=None):
     settings=settings or current()
     return AudioLimits(source_mib=131072,output_mib=131072,chapter_mib=16384,chapters=10000,reserve_mib=settings.reserve_mib)

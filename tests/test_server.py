@@ -1608,6 +1608,9 @@ class ServerTests(unittest.TestCase):
                 values=client.get(endpoint).json()
                 self.assertEqual(values["source_mib"],16384)
                 self.assertEqual(values["processing_workers"],1)
+                capacity=client.get("/api/v1/settings/audio-capacity")
+                self.assertEqual(capacity.status_code,200)
+                self.assertGreaterEqual(capacity.json()["available_cpus"],1)
                 updated={**values,"source_mib":32768,"output_mib":8192,"timeout_minutes":1440,"processing_workers":4}
                 self.assertEqual(client.post(endpoint,json=updated).json(),updated)
                 self.assertEqual(audio_limits.load(root/"yabooks.sqlite3").output_bytes,8192*1024**2)
@@ -1805,6 +1808,23 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn("summary.textContent='Подробнее и действия'",DASHBOARD)
         self.assertIn("del.className='danger';actions.append(del)",DASHBOARD)
         self.assertIn("Удалить локальный скачанный файл и запись истории?",DASHBOARD)
+
+    def test_parallel_worker_budget_uses_chapter_sizes(self):
+        from unittest.mock import patch
+        from server import prepare_audio as audio,audio_limits
+        limits=audio_limits.AudioLimits(processing_workers=8)
+        free=int(89.18*1024**3)
+        sizes=[112*1024**2]*116
+        def available(path,settings,extra=0):
+            return free>=settings.reserve_mib*1024**2+extra
+        with patch.object(audio_limits,"available_cpus",return_value=4),patch.object(audio_limits,"has_space",side_effect=available):
+            self.assertEqual(audio.effective_workers(limits,Path("."),116,sizes),4)
+            self.assertEqual(audio.effective_workers(limits,Path("."),116),4)
+            self.assertEqual(audio.effective_workers(limits,Path("."),2,sizes[:2]),2)
+            free=limits.reserve_mib*1024**2+2*(4*max(sizes)+8*1024**2)*2
+            self.assertEqual(audio.effective_workers(limits,Path("."),116,sizes),2)
+        with patch.object(audio_limits,"available_cpus",return_value=2),patch.object(audio_limits,"has_space",return_value=True):
+            self.assertEqual(audio.effective_workers(limits,Path("."),116,sizes),2)
 
     def test_parallel_audio_chapters_order_and_resume(self):
         from unittest.mock import patch

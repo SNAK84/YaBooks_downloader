@@ -139,16 +139,20 @@ def stream_stats(streams):
             "duration_seconds":round(seconds,2)}
 
 
-def effective_workers(limits,path,count):
-    # Respect the process CPU affinity and avoid allocating too many concurrent
-    # temporary outputs. A conservative per-worker disk budget is the full
-    # configured output limit (twice for a possible copy instead of a hardlink).
-    try:
-        cpus=len(os.sched_getaffinity(0))
-    except (AttributeError,OSError):
-        cpus=os.cpu_count() or 1
-    workers=max(1,min(limits.processing_workers,cpus,count))
-    while workers>1 and not audio_limits.has_space(path,limits,workers*2*(limits.output_bytes+1024**2)):
+def effective_workers(limits,path,count,chapter_sizes=None):
+    """Estimate concurrent scratch space from chapters, not the entire book.
+
+    The estimate is a scheduling heuristic, not a codec output guarantee.
+    Retain the output limit, reserve checks and duration verification in render.
+    """
+    workers=max(1,min(limits.processing_workers,audio_limits.available_cpus(),count))
+    if chapter_sizes is None:
+        # A caller without the chapter list gets the configured per-chapter bound.
+        budgets=[min(limits.output_bytes,limits.chapter_bytes+8*1024**2)]*workers
+    else:
+        budgets=sorted((min(limits.output_bytes,4*size+8*1024**2)
+                        for size in chapter_sizes),reverse=True)[:workers]
+    while workers>1 and not audio_limits.has_space(path,limits,2*sum(budgets[:workers])):
         workers-=1
     return workers
 
@@ -190,7 +194,9 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
         input_streams=[]
         output_streams=[]
         width=max(2,len(str(len(chapters))))
-        workers=effective_workers(limits,root,len(chapters))
+        cpu_workers=min(limits.processing_workers,audio_limits.available_cpus(),len(chapters))
+        workers=effective_workers(limits,root,len(chapters),sizes)
+        worker_limit=1 if workers<cpu_workers else 2 if cpu_workers<min(limits.processing_workers,len(chapters)) else 3 if len(chapters)<limits.processing_workers else 0
         budget_lock=threading.Lock()
         # Each chapter uses its own files and cache marker. Only the aggregate
         # output budget is shared. Reporting and final ordering stay on the
@@ -273,7 +279,8 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
         reused=0
         def emit(chapter=None):
             fields={"chapters_done":len(completed),"chapters_total":len(chapters),
-                    "processing_workers":workers,"reused_chapters":reused}
+                    "processing_workers":workers,"processing_requested":limits.processing_workers,
+                    "processing_limit":worker_limit,"reused_chapters":reused}
             if chapter is not None:
                 fields["chapter"]=chapter
             report("processing",**fields)

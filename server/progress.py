@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 STAGES=frozenset(("starting","metadata","chapters","downloading","cover","processing","packaging","validating"))
-FIELDS=("chapters_done","chapters_total","chapter","bytes_done","file_bytes","file_total","rate","reused_chapters","network_done","network_total","processing_workers","resumed_bytes")
+FIELDS=("chapters_done","chapters_total","chapter","bytes_done","file_bytes","file_total","rate","reused_chapters","network_done","network_total","processing_workers","processing_requested","processing_limit","resumed_bytes")
 LOCK=threading.Lock()
 ACTIVE={}
 CLOCKS={}
