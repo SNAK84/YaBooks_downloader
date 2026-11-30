@@ -103,7 +103,7 @@ def fetch_feed_once(url):
     conn = engine.PinnedHTTPS(u.hostname,timeout=CATALOG_CONNECT_TIMEOUT)
     stage = "connect"
     try:
-        conn.request("GET",(u.path or "/")+("?" + u.query if u.query else ""),headers={"Accept":"application/atom+xml, application/opds+json, application/json","Accept-Encoding":"identity","User-Agent":"YaBooks-OPDS/1"})
+        conn.request("GET",(u.path or "/")+("?" + u.query if u.query else ""),headers={"Accept":"application/atom+xml, application/opds+json, application/json, application/opensearchdescription+xml","Accept-Encoding":"identity","User-Agent":"YaBooks-OPDS/1"})
         stage = 'response'
         if conn.sock is not None:
             conn.sock.settimeout(CATALOG_READ_TIMEOUT)
@@ -244,6 +244,77 @@ def read_token(catalog, token):
         raise engine.ProviderError("invalid_navigation_token") from None
 
 
+def search_target(href,base,query):
+    """Expand only the supported search variable and optional OPDS variables."""
+    if not isinstance(href,str) or len(href)>4096:
+        return None
+    if href.count("{searchTerms}")+href.count("{searchTerms?}")!=1:
+        return None
+    href=href.replace("{searchTerms}",quote(query,safe="")).replace("{searchTerms?}",quote(query,safe=""))
+    href=re.sub(r"\{(?:count|startIndex|startPage|language|inputEncoding|outputEncoding)\?\}","",href)
+    if "{" in href or "}" in href:
+        return None
+    try:
+        url=urljoin(base,href)
+        if catalog_url(url).hostname==catalog_url(base).hostname:
+            return url
+    except (ValueError,engine.ProviderError):
+        pass
+    return None
+
+
+def search_links(data):
+    try:
+        if data.lstrip().startswith(b"{"):
+            root=json.loads(data)
+            links=root.get("links",[])
+            return [(l.get("href"),l.get("type","")) for l in links if isinstance(l,dict)
+                    and ("search" in (l["rel"].split() if isinstance(l.get("rel"),str) else l.get("rel") or []))]
+        root=ElementTree.fromstring(data)
+        if root.tag!=ATOM+"feed":
+            raise ValueError()
+        return [(l.get("href"),l.get("type","")) for l in root.findall(ATOM+"link")
+                if "search" in l.get("rel","").split()]
+    except Exception:
+        raise engine.ProviderError("invalid_catalog_feed") from None
+
+
+def discover_search(catalog,query,fetcher):
+    base=catalog["url"]
+    links=search_links(fetcher(base))
+    supported=("application/atom+xml","application/opds+json","application/json")
+    descriptions=[]
+    for href,media in links[:20]:
+        kind=media.split(";")[0].strip().lower() if isinstance(media,str) else ""
+        if kind in supported or not kind:
+            target=search_target(href,base,query)
+            if target:
+                return target
+        if kind=="application/opensearchdescription+xml" and isinstance(href,str):
+            try:
+                url=urljoin(base,href)
+                if catalog_url(url).hostname==catalog_url(base).hostname and "{" not in url and "}" not in url:
+                    descriptions.append(url)
+            except (ValueError,engine.ProviderError):
+                continue
+    for url in dict.fromkeys(descriptions[:3]):
+        try:
+            root=ElementTree.fromstring(fetcher(url))
+            if root.tag not in ("{http://a9.com/-/spec/opensearch/1.1/}OpenSearchDescription",
+                                "{http://a9.com/-/spec/opensearch/1.0/}OpenSearchDescription"):
+                continue
+            namespace=root.tag.split("}")[0]+"}"
+            for item in root.findall(namespace+"Url")[:20]:
+                if item.get("type","").split(";")[0].strip().lower() not in supported:
+                    continue
+                target=search_target(item.get("template"),url,query)
+                if target:
+                    return target
+        except (ElementTree.ParseError,ValueError):
+            continue
+    raise engine.ProviderError("catalog_search_not_configured")
+
+
 def browse(catalog, query, hosts, fetcher=fetch_feed, token=None):
     url=catalog["url"]
     if token:
@@ -251,9 +322,10 @@ def browse(catalog, query, hosts, fetcher=fetch_feed, token=None):
             raise engine.ProviderError("invalid_navigation_token")
         url=read_token(catalog,token)
     elif query:
-        if not catalog["search_template"]:
-            raise engine.ProviderError("catalog_search_not_configured")
-        url=catalog["search_template"].replace("{searchTerms}",quote(query,safe=""))
+        if catalog["search_template"]:
+            url=catalog["search_template"].replace("{searchTerms}",quote(query,safe=""))
+        else:
+            url=discover_search(catalog,query,fetcher)
     result=parse_feed(fetcher(url),url,hosts)
     for n in result["pages"]+[n for item in result["items"] for n in item["navigation"]]:
         n["token"]=make_token(catalog["id"],n.pop("url"))

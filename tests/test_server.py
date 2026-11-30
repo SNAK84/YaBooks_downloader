@@ -321,6 +321,33 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(client.get("/api/v1/catalogs/missing/books").status_code,404)
 
 
+    def test_opds_search_discovery_and_manual_priority(self):
+        from server import opds,engine
+        import json
+        cat={"id":"test","url":"https://example.org/opds/root","search_template":""}
+        hosts={"example.org"}
+        atom=b'<feed xmlns="http://www.w3.org/2005/Atom"/>'
+        root=b'<feed xmlns="http://www.w3.org/2005/Atom"><link rel="search" type="application/opensearchdescription+xml" href="search.xml"/></feed>'
+        desc=b'<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/"><Url type="text/html" template="/html?q={searchTerms}"/><Url type="application/atom+xml" template="search?q={searchTerms}&amp;count={count?}"/></OpenSearchDescription>'
+        called=[]
+        def fetch(url):
+            called.append(url)
+            return root if url==cat["url"] else desc if url.endswith("/search.xml") else atom
+        self.assertEqual(opds.browse(cat,"a & b",hosts,fetch)["protocol"],"OPDS 1.x")
+        self.assertEqual(called,[cat["url"],"https://example.org/opds/search.xml","https://example.org/opds/search?q=a%20%26%20b&count="])
+        called.clear()
+        opds.browse({**cat,"search_template":"https://example.org/manual?q={searchTerms}"},"test",hosts,fetch)
+        self.assertEqual(called,["https://example.org/manual?q=test"])
+        for feed in (
+            json.dumps({"links":[{"rel":["search"],"type":"application/opds+json","href":"/find?q={searchTerms}"}]}).encode(),
+            b'<feed xmlns="http://www.w3.org/2005/Atom"><link rel="search" type="application/atom+xml" href="/find?q={searchTerms}"/></feed>',
+        ):
+            self.assertEqual(opds.discover_search(cat,"test",lambda _:feed),"https://example.org/find?q=test")
+        for href in ("https://other.example/find?q={searchTerms}","http://example.org/find?q={searchTerms}","/find?q={searchTerms}&x={unknown}","/find?q={searchTerms}/{searchTerms}"):
+            feed=json.dumps({"links":[{"rel":"search","type":"application/opds+json","href":href}]}).encode()
+            with self.assertRaisesRegex(engine.ProviderError,"catalog_search_not_configured"):
+                opds.discover_search(cat,"test",lambda _:feed)
+
     def test_opds_navigation_tokens(self):
         from server import opds, engine
         import json
