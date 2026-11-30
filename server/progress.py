@@ -51,7 +51,12 @@ def end(path):
 
 def attach(db_path,job):
     if job["status"]=="running":
-        path=Path(db_path).parent/"results"/(job["id"]+".part")
+        from server import storage
+        try:
+            path=storage.work_file(db_path,job)
+        except storage.StorageError:
+            job["progress"]={"stage":"starting"}
+            return job
         with LOCK:
             job["progress"]=dict(ACTIVE.get(str(path),{"stage":"starting"}))
     return job

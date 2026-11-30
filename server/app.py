@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from server import auth, queue, engine, opds, metadata, covers, profiles, integration, yandex, yandex_oauth, audio_limits
+from server import auth, queue, engine, opds, metadata, covers, profiles, integration, yandex, yandex_oauth, audio_limits, storage
 from server.dashboard import DASHBOARD
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -16,8 +16,8 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.19.4"
-SCHEMA_VERSION = 9
+VERSION = "2.0.0-alpha.19.5"
+SCHEMA_VERSION = 10
 
 
 def connect(path: Path):
@@ -29,7 +29,7 @@ def initialize(path: Path) -> None:
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, SCHEMA_VERSION):
+        if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, SCHEMA_VERSION):
             raise RuntimeError("Unsupported database schema")
         db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", ("instance_id", str(uuid4())))
@@ -38,7 +38,7 @@ def initialize(path: Path) -> None:
         opds.seed_catalogs(db)
         profiles.seed(db)
         integration.migrate(db)
-        db.execute("PRAGMA user_version = 9")
+        db.execute("PRAGMA user_version = 10")
 
 
 def readiness(path: Path) -> bool:
@@ -180,7 +180,7 @@ body:has(.workspace)>small{font-size:12px}
 .workspace .inputrow button{flex:0 0 auto}
 .workspace .step{margin:20px 0 8px;padding-top:14px;border-top:1px solid var(--line)}
 .workspace .fieldgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px 14px}
-.workspace .fieldgrid label select,.workspace .fieldgrid label input:not([type=checkbox]),.workspace #audiopreset{display:block;width:100%;margin-top:5px}
+.workspace #storageform .widefield{grid-column:1/-1}.workspace .fieldgrid label select,.workspace .fieldgrid label input:not([type=checkbox]),.workspace #audiopreset{display:block;width:100%;margin-top:5px}
 .workspace .advanced{font-size:.9rem;margin:10px 0;color:inherit}
 .workspace .advanced summary{opacity:.8}
 .workspace .submitrow{border-top:1px solid var(--line);margin-top:18px;padding-top:10px}
@@ -209,7 +209,7 @@ body:has(.workspace)>small{font-size:12px}
  .workspace .profilecard summary{overflow-wrap:anywhere}.workspace .profilecard summary strong{margin-right:12px}.workspace .profilecard summary small{display:block;margin-left:17px;margin-top:3px;opacity:.75}.workspace .profilecard .widefield{grid-column:1/-1}.workspace .profilecard .fieldgrid{margin-top:10px}.workspace .profilecard input:not([type=checkbox]){display:block;width:100%;margin-top:5px}.workspace .subtle{font-size:.85rem;color:var(--accent);border:0;background:transparent}
 @media(max-width:740px){.workspace .layout{display:block}.workspace nav .navlabel{display:none}.workspace nav button{flex:1 1 135px}.workspace #jobs .jobcard{grid-template-columns:64px minmax(0,1fr);gap:10px;padding:10px}.workspace .jobart{width:64px;height:86px}.workspace .inputrow button{width:100%}.workspace .stats{gap:5px}.workspace .stat{padding:8px}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.19.4 · AUTH-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.19.5 · AUTH-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -231,6 +231,10 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
 
     app = FastAPI(title="YaBooks Downloader", version=VERSION, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.exception_handler(storage.StorageError)
+    async def storage_error(request,exc):
+        return JSONResponse({"detail":str(exc)},status_code=409)
 
     @app.middleware("http")
     async def headers(request, call_next):
@@ -262,7 +266,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     def info(request: Request):
         require(request)
         return {"name": "YaBooks Downloader", "version": VERSION,
-                "features": {"downloads": bool(engine.allowed_hosts()), "queue": True, "authentication": True, "bookorbit": integration.export_dir() is not None}}
+                "features": {"downloads": bool(engine.allowed_hosts()), "queue": True, "authentication": True, "bookorbit": integration.export_dir(db_path) is not None}}
 
     @app.post("/api/v1/auth/login")
     def login(request: Request, credentials: Credentials):
@@ -584,9 +588,8 @@ history.replaceState(null,'',location.pathname);
         job = queue.get(db_path, job_id)
         if job["status"] != "completed":
             raise HTTPException(409, "File not ready")
-        name = job["id"] + "." + metadata.artifact_suffix(job["format"])
-        path = db_path.parent / "results" / name
-        if not path.is_file():
+        path=storage.result_file(db_path,job)
+        if not path.is_file() or path.is_symlink():
             raise HTTPException(404, "File missing")
         return FileResponse(path, media_type="application/octet-stream", filename=metadata.attachment_name(job))
 
@@ -597,8 +600,8 @@ history.replaceState(null,'',location.pathname);
         job=queue.get(db_path,job_id)
         if job["status"]!="completed" or job["format"]!="epub":
             raise HTTPException(409,"Completed EPUB required")
-        path=db_path.parent/"results"/(job["id"]+".epub")
-        if not path.is_file():
+        path=storage.result_file(db_path,job)
+        if not path.is_file() or path.is_symlink():
             raise HTTPException(404,"File missing")
         data=metadata.read_epub(path)
         if not any(data.values()):
@@ -612,7 +615,7 @@ history.replaceState(null,'',location.pathname);
         job=queue.get(db_path,job_id)
         if job["status"]!="completed" or job["format"] not in prepare_audio.FORMATS:
             raise HTTPException(409,"Completed audio required")
-        path=db_path.parent/"results"/(job["id"]+"."+metadata.artifact_suffix(job["format"]))
+        path=storage.result_file(db_path,job)
         if not path.is_file() or path.is_symlink() or path.stat().st_size!=job["size_bytes"]:
             raise HTTPException(404,"File unavailable")
         try:
@@ -626,8 +629,8 @@ history.replaceState(null,'',location.pathname);
         job = queue.get(db_path, job_id)
         if job["status"] != "completed" or job["format"] not in ("epub","cbz","m4a","mp3","m4b"):
             raise HTTPException(404, "Cover unavailable")
-        path = db_path.parent / "results" / (job["id"] + "." + metadata.artifact_suffix(job["format"]))
-        if not path.is_file():
+        path = storage.result_file(db_path,job)
+        if not path.is_file() or path.is_symlink():
             raise HTTPException(404, "File missing")
         target = covers.cached(path, db_path.parent / "covers")
         if target is None:
@@ -641,8 +644,12 @@ history.replaceState(null,'',location.pathname);
         rows = queue.completed_epubs(db_path, after, 25)
         updated = skipped = 0
         for job in rows:
-            path = db_path.parent / "results" / (job["id"] + ".epub")
-            data = metadata.read_epub(path)
+            try:
+                path = storage.result_file(db_path,job)
+            except storage.StorageError:
+                skipped += 1
+                continue
+            data = metadata.read_epub(path) if not path.is_symlink() else {}
             if any(data.values()):
                 queue.update_metadata(db_path, job["id"], data)
                 updated += 1
@@ -650,6 +657,18 @@ history.replaceState(null,'',location.pathname);
                 skipped += 1
         return {"updated": updated, "skipped": skipped,
                 "next": rows[-1]["id"] if len(rows) == 25 else None}
+
+    @app.get("/api/v1/settings/storage")
+    def get_storage(request: Request):
+        require(request)
+        return {"settings":storage.load(db_path),"choices":storage.choices(db_path)}
+
+    @app.post("/api/v1/settings/storage")
+    def set_storage(request: Request, body: storage.StorageSettings):
+        require(request)
+        require_json(request)
+        saved=storage.save(db_path,body)
+        return {"settings":saved,"choices":storage.choices(db_path)}
 
     @app.get("/api/v1/settings/audio-limits")
     def get_audio_limits(request: Request):
@@ -687,7 +706,7 @@ history.replaceState(null,'',location.pathname);
     @app.get("/api/v1/settings/integration")
     def integration_settings(request: Request):
         require(request)
-        return {"key_configured":integration.key_status(db_path),"export_enabled":integration.export_dir() is not None}
+        return {"key_configured":integration.key_status(db_path),"export_enabled":integration.export_dir(db_path) is not None}
 
     @app.post("/api/v1/settings/integration/key")
     def integration_key(request: Request):
@@ -706,7 +725,7 @@ history.replaceState(null,'',location.pathname);
     def export_job(request: Request, job_id: str):
         require(request)
         require_json(request)
-        return integration.export(db_path,job_id,integration.export_dir())
+        return integration.export(db_path,job_id,integration.export_dir(db_path))
 
     @app.get("/api/v1/integration/catalogs")
     def external_catalogs(request: Request):
@@ -737,7 +756,7 @@ history.replaceState(null,'',location.pathname);
         integration.require_key(db_path,request.headers.get("authorization"))
         require_json(request)
         integration.own_job(db_path,job_id)
-        return integration.export(db_path,job_id,integration.export_dir())
+        return integration.export(db_path,job_id,integration.export_dir(db_path))
 
     @app.get("/api/v1/settings/catalogs")
     def get_catalog_settings(request: Request):

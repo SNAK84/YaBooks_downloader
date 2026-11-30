@@ -7,7 +7,7 @@ from contextlib import closing
 from uuid import uuid4, UUID
 
 from fastapi import HTTPException
-from server import progress
+from server import progress, storage
 
 
 def migrate(db):
@@ -34,7 +34,7 @@ def migrate(db):
     for column in ("book_title", "authors", "series", "series_index"):
         if column not in cols:
             db.execute("ALTER TABLE jobs ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''")
-    for column,definition in (("audio_quality","TEXT NOT NULL DEFAULT 'max'"),("audio_bitrate","INTEGER NOT NULL DEFAULT 0"),("batch_id","TEXT NOT NULL DEFAULT ''"),("audio_vbr","TEXT NOT NULL DEFAULT 'off'"),("source_job_id","TEXT NOT NULL DEFAULT ''")):
+    for column,definition in (("audio_quality","TEXT NOT NULL DEFAULT 'max'"),("audio_bitrate","INTEGER NOT NULL DEFAULT 0"),("batch_id","TEXT NOT NULL DEFAULT ''"),("audio_vbr","TEXT NOT NULL DEFAULT 'off'"),("source_job_id","TEXT NOT NULL DEFAULT ''"),("result_dir","TEXT NOT NULL DEFAULT ''"),("work_dir","TEXT NOT NULL DEFAULT ''")):
         if column not in cols:
             db.execute("ALTER TABLE jobs ADD COLUMN "+column+" "+definition)
     if upgrade:
@@ -133,8 +133,9 @@ def claim(path, providers=("direct",),include_local=False):
         row = db.execute("SELECT * FROM jobs WHERE status='queued' AND (provider IN ("+marks+")"+local+") ORDER BY created_at,rowid LIMIT 1",providers).fetchone()
         if not row:
             return None
-        db.execute("UPDATE jobs SET status='running',updated_at=? WHERE id=?", (int(time.time()),row["id"]))
-        return dict(row)
+        settings=storage.load_db(db)
+        db.execute("UPDATE jobs SET status='running',updated_at=?,result_dir=?,work_dir=? WHERE id=?", (int(time.time()),settings.result_for(row["format"]),settings.work,row["id"]))
+        return dict(db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone())
 
 
 def finish(path, job_id, status, size=0, error="", metadata=None):
@@ -178,7 +179,7 @@ def create_local(path, parent, mode, bitrate, vbr):
             row=db.execute("SELECT * FROM jobs WHERE id=?",(parent,)).fetchone()
             if not row or row["status"]!="completed" or row["format"] not in ("mp3","m4a"):
                 raise HTTPException(409,"Completed chapter archive required")
-            source=path.parent/"results"/(row["id"]+"."+metadata.artifact_suffix(row["format"]))
+            source=storage.result_file(path,dict(row))
             if not source.is_file() or source.is_symlink() or source.stat().st_size!=row["size_bytes"]:
                 raise HTTPException(409,"Source file unavailable")
             db.execute("INSERT INTO jobs(id,source_url,title,format,status,created_at,updated_at,provider,audio_quality,audio_bitrate,audio_vbr,source_job_id,book_title,authors,series,series_index) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -204,7 +205,9 @@ def delete_finished(path,jid):
             if db.execute("SELECT 1 FROM jobs WHERE source_job_id=? AND status IN ('queued','running','paused','failed')",(jid,)).fetchone():
                 raise HTTPException(409,"File is needed by a conversion job")
             if row["status"]=="completed":
-                source=path.parent/"results"/(jid+"."+metadata.artifact_suffix(row["format"]))
+                source=storage.result_file(path,dict(row))
+                if row["result_dir"] and not source.parent.is_dir():
+                    raise HTTPException(409,"Result directory unavailable")
                 if source.is_symlink():
                     raise HTTPException(409,"Unexpected file type")
                 if source.exists():

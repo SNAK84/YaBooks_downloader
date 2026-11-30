@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit, parse_qsl, urljoin
-from server import queue, metadata, yandex, prepare_audio, progress, audio_assets, audio_limits
+from server import queue, metadata, yandex, prepare_audio, progress, audio_assets, audio_limits, storage
 
 LOG = logging.getLogger(__name__)
 MAX_BYTES = 100 * 1024 * 1024
@@ -318,21 +318,25 @@ class Worker:
         if not job:
             return False
         jid = job["id"]
-        part = self.results / (jid+".part")
-        final = self.results / (jid+"."+metadata.artifact_suffix(job["format"]))
+        part=None
+        final=None
 
         def check():
             if self.stop.is_set() or queue.get(self.db,jid)["status"]!="running":
                 raise Interrupted()
 
-        progress.begin(part)
         try:
+            storage.directory(self.db,job["work_dir"],required=True)
+            storage.directory(self.db,job["result_dir"],required=True)
+            part=storage.work_file(self.db,job)
+            final=storage.result_file(self.db,job)
+            progress.begin(part)
             part.unlink(missing_ok=True)
             final.unlink(missing_ok=True)
             limits=audio_limits.load(self.db) if job["format"] in prepare_audio.FORMATS else None
             if job.get("source_job_id"):
                 parent=queue.get(self.db,job["source_job_id"])
-                source=self.results/(parent["id"]+"."+metadata.artifact_suffix(parent["format"]))
+                source=storage.result_file(self.db,parent)
                 if parent["status"]!="completed" or not source.is_file() or source.is_symlink() or source.stat().st_size!=parent["size_bytes"]:
                     raise prepare_audio.AudioError("audio_invalid_input")
                 size=audio_assets.process(source,parent["format"],part,job["format"],job["audio_bitrate"],job["audio_vbr"],check,limits=limits)
@@ -357,17 +361,18 @@ class Worker:
                 details = metadata.read_epub(part) if job["format"]=="epub" else metadata.read_cbz(part)
             check()
             check()
-            os.replace(part,final)
+            storage.publish(part,final,check)
             queue.finish(self.db,jid,"completed",size,metadata=details)
         except Interrupted:
             queue.finish(self.db,jid,"queued")
-        except (ProviderError,yandex.AdapterError,prepare_audio.AudioError) as exc:
+        except (ProviderError,yandex.AdapterError,prepare_audio.AudioError,storage.StorageError) as exc:
             LOG.warning("Job %s rejected: %s",jid,str(exc))
             queue.finish(self.db,jid,"failed",error=str(exc))
         except Exception:
             LOG.exception("Direct job failed")
             queue.finish(self.db,jid,"failed",error="transfer_failed")
         finally:
-            progress.end(part)
-            part.unlink(missing_ok=True)
+            if part is not None:
+                progress.end(part)
+                part.unlink(missing_ok=True)
         return True

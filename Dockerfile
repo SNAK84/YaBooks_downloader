@@ -4,7 +4,7 @@ WORKDIR /app
 COPY requirements-server.txt .
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir -r requirements-server.txt \
-    && mkdir -p /data && chown 568:568 /data
+    && mkdir -p /data /storage && chown 568:568 /data /storage
 COPY server/ /app/server/
 USER 568:568
 EXPOSE 8788

@@ -1,0 +1,2 @@
+# alpha.19.5 — configurable storage directories
+Mounted /storage root, existing /data/results and /bookorbit-drop compatibility. Paths selected per output type and work, explicit subfolder creation, no symlinks or traversal. Queue stores original result and work paths (schema 10); existing results default to legacy path. New attempts use current settings. Cross-device publication stages in destination. Existing export records preserved. Live NAS verification and persistent resume remain pending.

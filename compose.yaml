@@ -1,6 +1,6 @@
 services:
   yabooks:
-    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.19.4
+    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.19.5
     build:
       context: .
     container_name: yabooks-downloader
@@ -10,6 +10,8 @@ services:
       - "${YABOOKS_BIND_IP:-127.0.0.1}:${YABOOKS_PORT:-8788}:8788"
     volumes:
       - "${YABOOKS_DATA_PATH:-/mnt/NVME/YaBooks/data}:/data"
+      - "${YABOOKS_STORAGE_PATH:-yabooks-storage}:/storage"
+      # Additional host directories may be mounted under /storage/<name>.
       - type: bind
         source: ./src
         target: /legacy/src
@@ -36,3 +38,4 @@ services:
 
 volumes:
   yabooks-export:
+  yabooks-storage:

@@ -10,7 +10,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 from fastapi import HTTPException
-from server import metadata, queue
+from server import metadata, queue, storage
 
 
 def migrate(db):
@@ -52,8 +52,11 @@ def own_job(path, job_id):
     return queue.get(path,job_id)
 
 
-def export_dir():
-    return Path("/bookorbit-drop") if os.environ.get("YABOOKS_EXPORT_ENABLED","0")=="1" else None
+def export_dir(db_path=None):
+    if db_path is None:
+        return Path("/bookorbit-drop") if os.environ.get("YABOOKS_EXPORT_ENABLED","0")=="1" else None
+    value=storage.load(db_path).export
+    return storage.directory(db_path,value) if value else None
 
 
 def export_status(path, job_id):
@@ -70,7 +73,7 @@ def export(path, job_id, dest):
         raise HTTPException(409,"Completed EPUB required")
     if not dest.is_dir() or dest.is_symlink():
         raise HTTPException(503,"Export directory unavailable")
-    source=path.parent/"results"/(job["id"]+".epub")
+    source=storage.result_file(path,job)
     name=metadata.attachment_name(job)
     filename=name[:-5]+" ["+job["id"]+"].epub"
     temp=None

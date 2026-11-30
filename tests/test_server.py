@@ -1175,7 +1175,7 @@ class ServerTests(unittest.TestCase):
                 conn.execute("ALTER TABLE jobs DROP COLUMN audio_vbr")
                 conn.execute("PRAGMA user_version=7")
             initialize(db)
-            self.assertEqual(SCHEMA_VERSION,9)
+            self.assertEqual(SCHEMA_VERSION,10)
             self.assertEqual(queue.get(db,old["id"])["audio_bitrate"],96)
             self.assertEqual(queue.get(db,old["id"])["audio_vbr"],"off")
             data={"source_url":"https://books.yandex.ru/audiobooks/sample123","format":"m4a","provider":"yandex","audio_vbr":"high"}
@@ -1558,3 +1558,64 @@ class ServerTests(unittest.TestCase):
             with patch.dict("os.environ",audio_limits.child_env(limits)):
                 self.assertEqual(audio_limits.current().source_mib,64)
                 self.assertEqual(audio_limits.current().output_mib,128)
+
+
+    def test_storage_settings_new_paths_and_old_artifacts(self):
+        from server import storage,queue
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            mounted=root/"mounted"
+            mounted.mkdir()
+            with patch.object(storage,"ROOT",mounted),TestClient(create_app(root)) as client:
+                db=root/"yabooks.sqlite3"
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                old=queue.create(db,"https://example.org/old","Old","epub")
+                queue.claim(db,("pending",))
+                oldfile=root/"results"/(old["id"]+".epub")
+                oldfile.write_bytes(b"old")
+                queue.finish(db,old["id"],"completed",3)
+                endpoint="/api/v1/settings/storage"
+                settings={"work":"/storage/work","books":"/storage/books","audio":"/storage/audio","comics":"/storage/comics","export":"/storage/export"}
+                self.assertEqual(client.post(endpoint,json=settings).status_code,200)
+                self.assertTrue((mounted/"work").is_dir())
+                self.assertIn("/storage/books",client.get(endpoint).json()["choices"])
+                self.assertEqual(client.get("/api/v1/downloads/"+old["id"]+"/file").content,b"old")
+                new=queue.create(db,"https://example.org/new","New","epub")
+                claimed=queue.claim(db,("pending",))
+                self.assertEqual(claimed["result_dir"],"/storage/books")
+                self.assertEqual(claimed["work_dir"],"/storage/work")
+                part=storage.work_file(db,claimed)
+                part.write_bytes(b"new")
+                final=storage.result_file(db,claimed)
+                storage.publish(part,final,lambda:None)
+                queue.finish(db,new["id"],"completed",3)
+                self.assertEqual(client.get("/api/v1/downloads/"+new["id"]+"/file").content,b"new")
+                self.assertEqual(client.post(endpoint,json={**settings,"books":"/etc"}).status_code,422)
+                self.assertEqual(client.post(endpoint,json={**settings,"export":"/storage/books/import"}).status_code,422)
+                (mounted/"link").symlink_to(root/"results",target_is_directory=True)
+                self.assertEqual(client.post(endpoint,json={**settings,"books":"/storage/link"}).status_code,409)
+                self.assertEqual(client.post(endpoint,json={**settings,"books":"/storage/other"}).status_code,200)
+                self.assertEqual(client.get("/api/v1/downloads/"+new["id"]+"/file").content,b"new")
+
+    def test_storage_cross_device_publication(self):
+        import errno
+        import os
+        from unittest.mock import patch
+        from server import storage
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            src=root/"source.part"
+            dst=root/"result.epub"
+            src.write_bytes(b"sample")
+            replace=os.replace
+            def move(a,b):
+                if a==src:
+                    raise OSError(errno.EXDEV,"cross device")
+                return replace(a,b)
+            with patch.object(storage.os,"replace",side_effect=move):
+                storage.publish(src,dst,lambda:None)
+            self.assertEqual(dst.read_bytes(),b"sample")
+            self.assertEqual(src.read_bytes(),b"sample")
+            self.assertEqual(list(root.glob(".publish-*")),[])
