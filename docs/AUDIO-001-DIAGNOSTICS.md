@@ -1,0 +1,3 @@
+# alpha.14.1 — audio access diagnostics
+
+Distinguish actual HTTP 401, 403, 404, explicit negative audio entitlement, unknown availability, missing explicit export manifest and incomplete chapters. Metadata preview returns only status identifiers and optional boolean availability flags, no private URLs or tokens. A missing can_be_read is not equivalent to an authentication error; a true reading/listening flag alone is not permission to export. Explicit denial always blocks export. The existing positive file-export contract remains unverified with real Yandex responses; no offline stream conversion, guessed URLs or DRM removal. Tests use synthetic metadata. Existing EPUB/CBZ, database and single Compose unchanged.

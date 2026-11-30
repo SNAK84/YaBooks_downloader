@@ -31,6 +31,7 @@ EXIT_ERRORS = {
     20:"epub_cover_unreadable",21:"epub_preparation_failed",
     22:"invalid_cbz",23:"comic_export_unavailable",24:"comic_export_host_not_allowed",
     25:"audio_export_unavailable",26:"audio_incomplete",27:"audio_processing_failed",28:"audio_invalid_input",29:"audio_duration_mismatch",30:"audio_size_limit",
+    31:"audio_access_denied",32:"audio_availability_unknown",33:"yandex_auth_required",34:"yandex_forbidden",35:"yandex_book_not_found",
 }
 VALIDATION_EXIT = {value:code for code,value in EXIT_ERRORS.items()}
 TOKEN_LOCK = threading.RLock()
@@ -132,6 +133,27 @@ def remove_token():
             raise AdapterError("yandex_token_storage") from None
 
 
+def audio_export_status(book):
+    """Classify access without exposing URLs, credentials or raw service data.
+
+    A missing reading flag is not an authentication failure, and does not
+    authorize export. Only an explicit positive export manifest can permit
+    the file-transfer stage; an explicit negative entitlement always wins.
+    """
+    if not isinstance(book,dict):
+        return "audio_availability_unknown"
+    if book.get("can_be_read") is False or book.get("can_be_listened") is False:
+        return "audio_access_denied"
+    export=book.get("export")
+    if not isinstance(export,dict) or export.get("allowed") is not True:
+        if book.get("can_be_read") is not True and book.get("can_be_listened") is not True:
+            return "audio_availability_unknown"
+        return "audio_export_unavailable"
+    if not isinstance(export.get("chapters"),list) or not export["chapters"]:
+        return "audio_incomplete"
+    return "ready"
+
+
 def inspect_book(url, transport=None):
     """Read only bounded book metadata from the existing client's service host."""
     import httpx
@@ -146,8 +168,10 @@ def inspect_book(url, transport=None):
                           trust_env=False,transport=transport,
                           headers={"auth-token":token,"User-Agent":"YaBooks-Server/2","Accept":"application/json"}) as client:
             with client.stream("GET","https://api.bookmate.yandex.net/api/v5/"+("audiobooks/" if fmt=="audio" else "comicbooks/" if fmt=="cbz" else "books/")+uid) as response:
-                if response.status_code in (401,403):
-                    raise AdapterError("yandex_access_denied")
+                if response.status_code==401:
+                    raise AdapterError("yandex_auth_required")
+                if response.status_code==403:
+                    raise AdapterError("yandex_forbidden")
                 if response.status_code==404:
                     raise AdapterError("yandex_book_not_found")
                 if response.status_code==429:
@@ -178,9 +202,13 @@ def inspect_book(url, transport=None):
                     name=safe(item.get("name") or item.get("title")) if isinstance(item,dict) else safe(item)
                     if name and name not in names:
                         names.append(name)
-        return {"title":safe(book["title"]),"format":fmt,"authors":", ".join(names)[:500],
+        result={"title":safe(book["title"]),"format":fmt,"authors":", ".join(names)[:500],
                 "description":safe(book.get("annotation"),2000),
                 "can_be_read":book.get("can_be_read") if isinstance(book.get("can_be_read"),bool) else None}
+        if fmt=="audio":
+            result["audio_export_status"]=audio_export_status(book)
+            result["can_be_listened"]=book.get("can_be_listened") if isinstance(book.get("can_be_listened"),bool) else None
+        return result
     except (httpx.HTTPError,OSError):
         raise AdapterError("yandex_network_error") from None
     except (ValueError,TypeError):
@@ -257,10 +285,13 @@ async def export_epub(url, target, mode=None):
         client.client.follow_redirects=False
         info,details=await client.get_resource_info(uid,kind)
         book=info.get(kind,info)
+        if fmt=="audio":
+            status=audio_export_status(book)
+            if status!="ready":
+                return VALIDATION_EXIT[status]
+            return await export_audio(client,info,details,url,target,mode,prepare_audio)
         if not isinstance(book,dict) or book.get("can_be_read") is not True:
             return 3
-        if fmt=="audio":
-            return await export_audio(client,info,details,url,target,mode,prepare_audio)
         if fmt=="cbz":
             # Only a service-provided archive, never reconstructed viewer pages.
             # A separate permission to export is required by the job API.
@@ -302,7 +333,7 @@ async def export_epub(url, target, mode=None):
             return 6
         if exc.response.status_code==429:
             return 15
-        return 3 if exc.response.status_code in (401,403,404) else 4
+        return {401:33,403:34,404:35}.get(exc.response.status_code,4)
     except (engine.ProviderError,prepare_epub.PreparationError,prepare_audio.AudioError) as exc:
         return VALIDATION_EXIT.get(str(exc),5)
     except Exception:
@@ -316,9 +347,10 @@ async def export_audio(client,info,details,url,target,mode,audio):
     if mode not in audio.FORMATS:
         return 25
     book=info.get("audiobook",info)
-    export=book.get("export") if isinstance(book,dict) else None
-    if not isinstance(export,dict) or export.get("allowed") is not True:
-        return 25
+    status=audio_export_status(book)
+    if status!="ready":
+        return VALIDATION_EXIT[status]
+    export=book["export"]
     tracks=export.get("chapters")
     if not isinstance(tracks,list) or not 0<len(tracks)<=audio.MAX_CHAPTERS:
         return 26

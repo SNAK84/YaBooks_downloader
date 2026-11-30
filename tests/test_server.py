@@ -705,7 +705,7 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(result["title"],"Sample")
                     self.assertEqual(result["authors"],"Author")
                     self.assertTrue(result["can_be_read"])
-                    with self.assertRaisesRegex(yandex.AdapterError,"yandex_access_denied"):
+                    with self.assertRaisesRegex(yandex.AdapterError,"yandex_auth_required"):
                         yandex.inspect_book("https://books.yandex.ru/books/sample123",httpx.MockTransport(lambda r:httpx.Response(401)))
                     with self.assertRaisesRegex(yandex.AdapterError,"yandex_http_redirect"):
                         yandex.inspect_book("https://books.yandex.ru/books/sample123",httpx.MockTransport(lambda r:httpx.Response(302,headers={"location":"https://example.org"})))
@@ -923,3 +923,29 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(asyncio.run(yandex.export_audio(client,info,{},"https://books.yandex.ru/audiobooks/sample123",target,"m4a",prepare_audio)),25)
                 self.assertFalse(target.exists())
             client.client.stream.assert_not_called()
+
+
+    def test_audio_access_diagnostics(self):
+        import httpx
+        from server import yandex
+        from unittest.mock import patch
+        url="https://books.yandex.ru/audiobooks/sample123"
+        cases=[
+            ({}, "audio_availability_unknown"),
+            ({"can_be_read":False,"export":{"allowed":True,"chapters":[{}]}}, "audio_access_denied"),
+            ({"can_be_listened":False}, "audio_access_denied"),
+            ({"can_be_listened":True}, "audio_export_unavailable"),
+            ({"can_be_read":True}, "audio_export_unavailable"),
+            ({"export":{"allowed":True,"chapters":[]}}, "audio_incomplete"),
+            ({"export":{"allowed":True,"chapters":[{"url":"https://example.invalid/private"}]}}, "ready"),
+        ]
+        with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"read_token",return_value="synthetic"):
+            for book,expected in cases:
+                self.assertEqual(yandex.audio_export_status(book),expected)
+                result=yandex.inspect_book(url,httpx.MockTransport(lambda req:httpx.Response(200,json={"audiobook":{"title":"Audio",**book}})))
+                self.assertEqual(result["audio_export_status"],expected)
+                self.assertNotIn("example.invalid",str(result))
+                self.assertNotIn("synthetic",str(result))
+            for code,expected in [(401,"yandex_auth_required"),(403,"yandex_forbidden"),(404,"yandex_book_not_found")]:
+                with self.assertRaisesRegex(yandex.AdapterError,expected):
+                    yandex.inspect_book(url,httpx.MockTransport(lambda req:httpx.Response(code)))
