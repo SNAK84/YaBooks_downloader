@@ -14,7 +14,7 @@ import subprocess
 import signal
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit, urljoin
 
 SOURCE = Path("/legacy")
 TOKEN = Path(os.environ.get("YABOOKS_DATA_DIR","/data")) / "secrets" / "yandex" / "token.txt"
@@ -32,7 +32,7 @@ EXIT_ERRORS = {
     22:"invalid_cbz",23:"comic_export_unavailable",24:"comic_export_host_not_allowed",
     25:"audio_export_unavailable",26:"audio_incomplete",27:"audio_processing_failed",28:"audio_invalid_input",29:"audio_duration_mismatch",30:"audio_size_limit",
     31:"audio_access_denied",32:"audio_availability_unknown",33:"yandex_auth_required",34:"yandex_forbidden",35:"yandex_book_not_found",
-    36:"audio_stream_only",37:"audio_file_origin_unsupported",
+    36:"audio_stream_only",37:"audio_file_origin_unsupported",38:"audio_offline_unavailable",39:"audio_file_incomplete",
 }
 VALIDATION_EXIT = {value:code for code,value in EXIT_ERRORS.items()}
 TOKEN_LOCK = threading.RLock()
@@ -340,44 +340,126 @@ async def export_epub(url, target, mode=None):
         await client.close()
 
 
-def direct_audio_link(link):
-    """Only consume direct media URLs supplied as-is by the service."""
-    if not isinstance(link,str) or len(link)>8192:
-        return None
+API_HOST = "api.bookmate.yandex.net"
+MEDIA_DOMAINS = ("yandex.net","yandex.ru","yandexcloud.net","bookmate.com")
+
+
+def media_reference(link):
+    if not isinstance(link,str) or not 0<len(link)<=8192 or not link.isascii() or any(ord(ch)<=32 or ord(ch)==127 for ch in link) or "\\" in link:
+        raise AdapterError("audio_file_origin_unsupported")
     try:
         p=urlsplit(link)
-        if p.scheme!="https" or p.port not in (None,443) or p.username or p.password or p.fragment:
-            return None
-        if not p.path.lower().endswith((".m4a",".mp3")):
-            return None
-        if p.hostname!="api.bookmate.yandex.net":
-            raise AdapterError("audio_file_origin_unsupported")
-        return link
+        if p.scheme!="https" or not p.hostname or p.port not in (None,443) or p.username or p.password or p.fragment:
+            raise ValueError()
     except ValueError:
+        raise AdapterError("audio_file_origin_unsupported") from None
+    if not any(p.hostname==d or p.hostname.endswith("."+d) for d in MEDIA_DOMAINS):
+        raise AdapterError("audio_file_origin_unsupported")
+    return p
+
+
+def direct_audio_link(link, *, offline=False):
+    """Resolve the file-form of a service-supplied offline chapter reference."""
+    if not isinstance(link,str) or not link:
         return None
+    p=media_reference(link)
+    if offline and p.path.lower().endswith(".m3u8"):
+        # Compatibility with the original CLI; preserve signed query parameters.
+        p=p._replace(path=p.path[:-5]+".m4a")
+        return urlunsplit(p)
+    if p.path.lower().endswith((".m4a",".mp3")):
+        return link
+    return None
 
 
 def playlist_files(playlist,limit):
-    """Select ordinary direct files only, never rewrite or resolve streaming URLs."""
+    """Select chapters in the same quality priority as the original CLI."""
     tracks=playlist.get("tracks") if isinstance(playlist,dict) else None
     if not isinstance(tracks,list) or not 0<len(tracks)<=limit:
         raise AdapterError("audio_incomplete")
+    if playlist.get("encrypted") or playlist.get("drm"):
+        raise AdapterError("audio_access_denied")
     selected=[]
     for track in tracks:
         if not isinstance(track,dict) or type(track.get("number")) is not int:
             raise AdapterError("audio_incomplete")
         if track.get("encrypted") or track.get("drm") or track.get("can_be_read") is False or track.get("can_be_listened") is False:
             raise AdapterError("audio_access_denied")
-        # Do not treat an offline playback URL as permission for file export.
-        # Only a distinct, direct file offered for download is eligible here.
         offered=track.get("download")
-        if not isinstance(offered,dict) or offered.get("allowed") is not True:
-            raise AdapterError("audio_stream_only")
-        link=direct_audio_link(offered.get("url"))
+        if isinstance(offered,dict) and offered.get("allowed") is False:
+            raise AdapterError("audio_access_denied")
+        link=None
+        if isinstance(offered,dict) and offered.get("allowed") is True:
+            if offered.get("encrypted") or offered.get("drm"):
+                raise AdapterError("audio_access_denied")
+            link=direct_audio_link(offered.get("url"))
         if not link:
-            raise AdapterError("audio_stream_only")
+            offline=track.get("offline")
+            if not isinstance(offline,dict):
+                raise AdapterError("audio_offline_unavailable")
+            if offline.get("allowed") is False or offline.get("encrypted") or offline.get("drm"):
+                raise AdapterError("audio_access_denied")
+            for quality in ("max_bit_rate","min_bit_rate"):
+                entry=offline.get(quality)
+                if not isinstance(entry,dict) or not entry.get("url"):
+                    continue
+                if entry.get("allowed") is False or entry.get("encrypted") or entry.get("drm"):
+                    raise AdapterError("audio_access_denied")
+                link=direct_audio_link(entry["url"],offline=True)
+                if link:
+                    break
+        if not link:
+            raise AdapterError("audio_offline_unavailable")
         selected.append((track["number"],track.get("title",""),link))
     return ordered_files(selected)
+
+
+def fetch_audio_file(link,path,token,limit):
+    """Bounded, pinned HTTPS transfer. Credentials are sent to the API only."""
+    from server import engine
+    import http.client
+    seen=set()
+    for _ in range(6):
+        p=media_reference(link)
+        if link in seen:
+            raise AdapterError("yandex_http_redirect")
+        seen.add(link)
+        conn=engine.PinnedHTTPS(p.hostname,timeout=20)
+        try:
+            headers={"User-Agent":"YaBooks-Server/2","Accept-Encoding":"identity"}
+            if p.hostname==API_HOST and token:
+                headers["auth-token"]=token
+            conn.request("GET",(p.path or "/")+("?" + p.query if p.query else ""),headers=headers)
+            with conn.getresponse() as response:
+                if response.status in engine.REDIRECT_CODES:
+                    location=response.getheader("Location")
+                    if not location:
+                        raise AdapterError("yandex_http_redirect")
+                    link=urljoin(link,location)
+                    continue
+                if response.status!=200:
+                    raise AdapterError({401:"yandex_auth_required",403:"yandex_forbidden",404:"yandex_book_not_found",429:"yandex_rate_limit"}.get(response.status,"yandex_network_error"))
+                if response.getheader("Content-Encoding","identity").lower()!="identity":
+                    raise AdapterError("audio_invalid_input")
+                length=response.getheader("Content-Length")
+                expected=int(length) if length is not None else None
+                if expected is not None and not 0<expected<=limit:
+                    raise AdapterError("audio_size_limit")
+                size=0
+                with path.open("xb") as out:
+                    while chunk:=response.read1(65536):
+                        size+=len(chunk)
+                        if size>limit:
+                            raise AdapterError("audio_size_limit")
+                        out.write(chunk)
+                if not size or (expected is not None and size!=expected):
+                    raise AdapterError("audio_file_incomplete")
+                return size
+        except (OSError,http.client.HTTPException,ValueError,engine.ProviderError):
+            raise AdapterError("yandex_network_error") from None
+        finally:
+            conn.close()
+    raise AdapterError("yandex_http_redirect")
 
 
 def ordered_files(selected):
@@ -388,7 +470,7 @@ def ordered_files(selected):
 
 
 async def export_audio(client,info,details,url,target,mode,audio):
-    """Read the original client's chapter listing; require authorized direct files."""
+    """Use the authorized chapter listing and the original offline file convention."""
     if mode not in audio.FORMATS:
         return 25
     book=info.get("audiobook",info)
@@ -423,38 +505,21 @@ async def export_audio(client,info,details,url,target,mode,audio):
         total=0
         for n,title,link in validated:
             path=root/(str(n)+Path(urlsplit(link).path).suffix.lower())
-            size=0
-            async with client.client.stream("GET",link,follow_redirects=False) as response:
-                if 300<=response.status_code<400:
-                    return 6
-                response.raise_for_status()
-                with path.open("xb") as f:
-                    async for chunk in response.aiter_bytes(65536):
-                        size+=len(chunk)
-                        total+=len(chunk)
-                        if size>audio.MAX_CHAPTER or total>audio.MAX_BOOK:
-                            return 30
-                        f.write(chunk)
-            if not size:
-                return 26
+            try:
+                size=await asyncio.to_thread(fetch_audio_file,link,path,client.client.headers.get("auth-token"),min(audio.MAX_CHAPTER,audio.MAX_BOOK-total))
+            except AdapterError as exc:
+                return VALIDATION_EXIT.get(str(exc),4)
+            total+=size
             chapters.append((n,title,path))
         cover=None
         cover_url=details.get("cover_url")
         if isinstance(cover_url,str):
-            p=urlsplit(cover_url)
-            if p.scheme=="https" and p.hostname=="api.bookmate.yandex.net" and p.port in (None,443) and not p.username and not p.password and not p.fragment:
-                try:
-                    async with client.client.stream("GET",cover_url,follow_redirects=False) as response:
-                        if response.status_code==200:
-                            data=bytearray()
-                            async for chunk in response.aiter_bytes(65536):
-                                data.extend(chunk)
-                                if len(data)>8*1024**2:
-                                    break
-                            if len(data)<=8*1024**2:
-                                cover=bytes(data)
-                except Exception:
-                    pass
+            try:
+                coverfile=root/"source-cover"
+                await asyncio.to_thread(fetch_audio_file,cover_url,coverfile,client.client.headers.get("auth-token"),8*1024**2)
+                cover=coverfile.read_bytes()
+            except (AdapterError,OSError):
+                pass
         audio.render(chapters,details,url,mode,target,cover)
         return 0
 
