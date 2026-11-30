@@ -1125,3 +1125,64 @@ class ServerTests(unittest.TestCase):
             self.assertIn("96k",cmds[0])
             self.assertIn("aac",cmds[0])
             self.assertNotIn("copy",cmds[0])
+
+
+    def test_vbr_quality_arguments(self):
+        from server import prepare_audio as audio
+        for level,(mp3,aac) in audio.VBR_QUALITY.items():
+            for mode in audio.FORMATS:
+                args=audio.encoding_args(mode,"mp3" if mode=="mp3" else "aac",vbr=level)
+                self.assertEqual(args[args.index("-q:a")+1],mp3 if mode=="mp3" else aac)
+                self.assertNotIn("-b:a",args)
+                self.assertNotIn("copy",args)
+        self.assertIn("copy",audio.encoding_args("m4a","aac"))
+        self.assertIn("96k",audio.encoding_args("mp3","mp3",96))
+        with self.assertRaises(audio.AudioError):
+            audio.encoding_args("mp3","mp3",96,"high")
+
+    def test_vbr_real_audio_formats(self):
+        import zipfile
+        from server import prepare_audio as audio,metadata
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            chapters=[]
+            for n in (1,2):
+                path=root/f"source-{n}.m4a"
+                audio.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","sine=frequency=440:duration=1.2","-c:a","aac",str(path)])
+                chapters.append((n,f"Chapter {n}",path))
+            for mode in audio.FORMATS:
+                target=root/(mode+"."+metadata.artifact_suffix(mode))
+                audio.render(chapters,{"title":"Test"},"https://example.org",mode,target,vbr="balanced")
+                audio.validate(target,mode,lambda:None)
+                if mode=="m4b":
+                    self.assertEqual(len(audio.probe(target)[2]["chapters"]),2)
+                else:
+                    with zipfile.ZipFile(target) as z:
+                        for n in (1,2):
+                            path=root/f"check-{n}.{mode}"
+                            path.write_bytes(z.read(f"{n:02}.{mode}"))
+                            self.assertEqual(audio.probe(path)[0]["codec_name"],"mp3" if mode=="mp3" else "aac")
+
+    def test_vbr_job_settings_migrate_and_validate(self):
+        from server import queue
+        from server.app import initialize,NewJob,SCHEMA_VERSION
+        from pydantic import ValidationError
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Path(tmp)/"yabooks.sqlite3"
+            initialize(db)
+            old=queue.create(db,"https://example.org/old","Old","m4a","pending",audio_bitrate=96)
+            with sqlite3.connect(db) as conn:
+                conn.execute("ALTER TABLE jobs DROP COLUMN audio_vbr")
+                conn.execute("PRAGMA user_version=7")
+            initialize(db)
+            self.assertEqual(SCHEMA_VERSION,8)
+            self.assertEqual(queue.get(db,old["id"])["audio_bitrate"],96)
+            self.assertEqual(queue.get(db,old["id"])["audio_vbr"],"off")
+            data={"source_url":"https://books.yandex.ru/audiobooks/sample123","format":"m4a","provider":"yandex","audio_vbr":"high"}
+            job=NewJob(**data)
+            saved=queue.create(db,job.source_url,"Test",job.format,job.provider,audio_vbr=job.audio_vbr)
+            self.assertEqual(queue.get(db,saved["id"])["audio_vbr"],"high")
+            with self.assertRaises(ValidationError):
+                NewJob(**data,audio_bitrate=96)
+            with self.assertRaises(ValidationError):
+                NewJob(**{**data,"format":"epub"})

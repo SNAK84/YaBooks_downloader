@@ -14,6 +14,7 @@ FORMATS=("m4a","mp3","m4b")
 MAX_BOOK=2*1024**3
 MAX_CHAPTER=256*1024**2
 MAX_CHAPTERS=500
+VBR_QUALITY={"highest":("0","2"),"high":("2","1.5"),"balanced":("4","1"),"compact":("6","0.7"),"smallest":("8","0.5")}
 
 
 class AudioError(Exception):
@@ -101,11 +102,28 @@ def args_tags(tags,title,track=None):
     return result
 
 
-def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:None,bitrate=0):
-    """chapters: ordered (number, title, local path). No network access."""
-    if bitrate not in (0,64,96,128,160,192,256,320):
+def encoding_args(mode,codec,bitrate=0,vbr="off"):
+    if (mode not in FORMATS or bitrate not in (0,64,96,128,160,192,256,320)
+            or vbr not in ("off",*VBR_QUALITY) or (bitrate and vbr!="off")):
         raise AudioError("audio_invalid_input")
-    kbps=str(bitrate or 128)+"k"
+    encoder="libmp3lame" if mode=="mp3" else "aac"
+    compatible="mp3" if mode=="mp3" else "aac"
+    if vbr!="off":
+        args=["-c:a",encoder,"-q:a",VBR_QUALITY[vbr][0 if mode=="mp3" else 1]]
+    elif mode!="m4b" and codec==compatible and not bitrate:
+        args=["-c:a","copy"]
+    else:
+        args=["-c:a",encoder,"-b:a",str(bitrate or 128)+"k"]
+    if mode=="m4b":
+        args+=["-ar","44100","-ac","2"]
+    if mode=="mp3":
+        args+=["-id3v2_version","3"]
+    return args
+
+
+def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:None,bitrate=0,vbr="off"):
+    """chapters: ordered (number, title, local path). No network access."""
+    encoding_args(mode,"",bitrate,vbr)
     if mode not in FORMATS or not 0<len(chapters)<=MAX_CHAPTERS:
         raise AudioError("audio_incomplete")
     chapters=sorted(chapters,key=lambda x:x[0])
@@ -135,14 +153,7 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
             cmd+=["-map","0:a:0","-map_metadata","-1","-map_chapters","-1"]
             if jpg and mode!="m4b":
                 cmd+=["-map","1:v:0","-c:v","copy","-disposition:v:0","attached_pic"]
-            if ext=="mp3":
-                cmd+=["-c:a","copy"] if stream["codec_name"]=="mp3" and not bitrate else ["-c:a","libmp3lame","-b:a",kbps]
-                cmd+=["-id3v2_version","3"]
-            elif mode=="m4b":
-                # Normalize only when needed for a consistent concatenation format.
-                cmd+=["-c:a","aac","-b:a",kbps,"-ar","44100","-ac","2"]
-            else:
-                cmd+=["-c:a","copy"] if stream["codec_name"]=="aac" and not bitrate else ["-c:a","aac","-b:a",kbps]
+            cmd+=encoding_args(mode,stream["codec_name"],bitrate,vbr)
             cmd+=args_tags(tags,text(title) or f"Глава {number}",f"{number}/{len(chapters)}")
             run(cmd+[str(out)])
             _,actual,_=probe(out)

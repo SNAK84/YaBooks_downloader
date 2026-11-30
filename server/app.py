@@ -12,12 +12,12 @@ from server import auth, queue, engine, opds, metadata, covers, profiles, integr
 from server.dashboard import DASHBOARD
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.16"
-SCHEMA_VERSION = 7
+VERSION = "2.0.0-alpha.16.1"
+SCHEMA_VERSION = 8
 
 
 def connect(path: Path):
@@ -29,7 +29,7 @@ def initialize(path: Path) -> None:
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1, 2, 3, 4, 5, 6, SCHEMA_VERSION):
+        if version not in (0, 1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION):
             raise RuntimeError("Unsupported database schema")
         db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", ("instance_id", str(uuid4())))
@@ -38,7 +38,7 @@ def initialize(path: Path) -> None:
         opds.seed_catalogs(db)
         profiles.seed(db)
         integration.migrate(db)
-        db.execute("PRAGMA user_version = 7")
+        db.execute("PRAGMA user_version = 8")
 
 
 def readiness(path: Path) -> bool:
@@ -83,7 +83,14 @@ class NewJob(BaseModel):
     export_authorized: bool = False
     audio_quality: Literal["max","min"] = "max"
     audio_bitrate: Literal[0,64,96,128,160,192,256,320] = 0
+    audio_vbr: Literal["off","highest","high","balanced","compact","smallest"] = "off"
     profile_id: str | None = Field(default=None, max_length=40)
+
+    @model_validator(mode="after")
+    def audio_encoding(self):
+        if self.audio_vbr!="off" and (self.audio_bitrate or self.format not in ("m4a","mp3","m4b")):
+            raise ValueError("VBR requires an audio format and no fixed bitrate")
+        return self
 
     @field_validator("source_url")
     @classmethod
@@ -136,7 +143,7 @@ body:has(.workspace)>section{padding:0;border:0}
 .workspace strong,.workspace small{overflow-wrap:anywhere}
 @media(max-width:740px){body:has(.workspace){margin:12px auto;padding:0 12px}.workspace .layout{display:block}.workspace nav{position:static;display:flex;flex-wrap:wrap;margin-bottom:12px}.workspace nav button{flex:1 1 100px;text-align:center}.workspace section,.workspace .panel{padding:12px}.workspace #jobs img{max-width:80px!important}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.16 · YANDEX-004 · качество аудио</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.16.1 · YANDEX-004 · качество аудио</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -252,7 +259,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
                 raise HTTPException(422, "Direct source not allowed") from None
         return queue.create(db_path, job.source_url, job.title.strip(), job.format, job.provider,
                             skip_completed=skip_completed or bool(preset and preset.skip_completed), integration=external,
-                            audio_quality=job.audio_quality,audio_bitrate=job.audio_bitrate,batch_id=batch_id)
+                            audio_quality=job.audio_quality,audio_bitrate=job.audio_bitrate,batch_id=batch_id,audio_vbr=job.audio_vbr)
 
     @app.post("/api/v1/yandex/collection")
     def collection(request: Request, body: YandexInspect):

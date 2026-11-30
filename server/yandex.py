@@ -302,7 +302,7 @@ def inspect_collection(url,transport=None):
     return {"items":items,"limited":limited,"kind":kind}
 
 
-def fetch(url, target, check, mode=None, quality="max", bitrate=0):
+def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off"):
     if not enabled() or not configured():
         raise AdapterError("yandex_not_configured")
     kind=source_format(url)
@@ -312,7 +312,7 @@ def fetch(url, target, check, mode=None, quality="max", bitrate=0):
     is_audio=kind=="audio"
     with tempfile.TemporaryDirectory(prefix=".yandex-", dir=target.parent) as temp:
         out=Path(temp)/("result."+("zip" if mode in ("m4a","mp3") else mode))
-        proc=subprocess.Popen([sys.executable,"-m","server.yandex",url,str(out),mode,quality,str(bitrate)],start_new_session=True,
+        proc=subprocess.Popen([sys.executable,"-m","server.yandex",url,str(out),mode,quality,str(bitrate),vbr],start_new_session=True,
                               stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL)
         deadline=time.monotonic()+(7200 if is_audio else 180)
@@ -345,7 +345,7 @@ def fetch(url, target, check, mode=None, quality="max", bitrate=0):
                     proc.wait()
 
 
-async def export_epub(url, target, mode=None, report=progress.noop, quality="max", bitrate=0):
+async def export_epub(url, target, mode=None, report=progress.noop, quality="max", bitrate=0, vbr="off"):
     # Use the existing local client without the interactive 401 handler.
     import httpx
     from server import engine, prepare_epub, prepare_cbz, prepare_audio
@@ -381,7 +381,7 @@ async def export_epub(url, target, mode=None, report=progress.noop, quality="max
             status=audio_export_status(book)
             if status not in ("ready","audio_playlist_required"):
                 return VALIDATION_EXIT[status]
-            return await export_audio(client,info,details,url,target,mode,prepare_audio,report,quality,bitrate)
+            return await export_audio(client,info,details,url,target,mode,prepare_audio,report,quality,bitrate,vbr)
         if not isinstance(book,dict) or book.get("can_be_read") is not True:
             return 3
         if fmt=="cbz":
@@ -576,7 +576,7 @@ def ordered_files(selected):
     return selected
 
 
-async def export_audio(client,info,details,url,target,mode,audio,report=progress.noop,quality="max",bitrate=0):
+async def export_audio(client,info,details,url,target,mode,audio,report=progress.noop,quality="max",bitrate=0,vbr="off"):
     """Use the authorized chapter listing and the original offline file convention."""
     if mode not in audio.FORMATS:
         return 25
@@ -637,14 +637,14 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
                 pass
         def audio_progress(stage,**fields):
             report(stage,bytes_done=total,**fields)
-        audio.render(chapters,details,url,mode,target,cover,report=audio_progress,bitrate=bitrate)
+        audio.render(chapters,details,url,mode,target,cover,report=audio_progress,bitrate=bitrate,vbr=vbr)
         return 0
 
 
 if __name__=="__main__":
-    if len(sys.argv) not in (3,4,6) or not enabled() or not configured():
+    if len(sys.argv) not in (3,4,6,7) or not enabled() or not configured():
         raise SystemExit(2)
     try:
-        raise SystemExit(asyncio.run(export_epub(sys.argv[1],Path(sys.argv[2]),sys.argv[3] if len(sys.argv)>=4 else None,progress.Reporter(Path(sys.argv[2]).parent/"progress.json"),sys.argv[4] if len(sys.argv)==6 else "max",int(sys.argv[5]) if len(sys.argv)==6 else 0)))
+        raise SystemExit(asyncio.run(export_epub(sys.argv[1],Path(sys.argv[2]),sys.argv[3] if len(sys.argv)>=4 else None,progress.Reporter(Path(sys.argv[2]).parent/"progress.json"),sys.argv[4] if len(sys.argv)>=6 else "max",int(sys.argv[5]) if len(sys.argv)>=6 else 0,sys.argv[6] if len(sys.argv)==7 else "off")))
     except Exception:
         raise SystemExit(4)

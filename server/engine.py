@@ -334,7 +334,7 @@ class Worker:
                 if not yandex.accepts_format(job["source_url"],job["format"]):
                     raise ProviderError("unsupported_format")
                 if job["format"] in prepare_audio.FORMATS:
-                    size=yandex.fetch(job["source_url"],part,check,job["format"],job["audio_quality"],job["audio_bitrate"])
+                    size=yandex.fetch(job["source_url"],part,check,job["format"],job["audio_quality"],job["audio_bitrate"],job["audio_vbr"])
                 else:
                     size=yandex.fetch(job["source_url"],part,check)
             else:
