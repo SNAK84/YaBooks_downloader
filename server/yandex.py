@@ -3,6 +3,8 @@
 No interactive authentication, no DRM removal, no retry on access denial.
 """
 import asyncio
+import json
+import threading
 import os
 import re
 import stat
@@ -16,6 +18,8 @@ from urllib.parse import urlsplit
 SOURCE = Path("/legacy")
 TOKEN = Path(os.environ.get("YABOOKS_DATA_DIR","/data")) / "secrets" / "yandex" / "token.txt"
 MAX_BYTES = 100 * 1024 * 1024
+MAX_METADATA = 1024 * 1024
+TOKEN_LOCK = threading.RLock()
 
 
 class AdapterError(Exception):
@@ -41,12 +45,119 @@ def enabled():
     return os.environ.get("YABOOKS_YANDEX_ENABLED","0")=="1"
 
 
+def valid_token(token):
+    return isinstance(token,str) and 0 < len(token) <= 4096 and all(33 <= ord(c) <= 126 for c in token)
+
+
+def read_token():
+    with TOKEN_LOCK:
+        try:
+            fd=os.open(TOKEN,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with os.fdopen(fd,"rb") as f:
+                st=os.fstat(f.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077 or st.st_uid!=os.geteuid() or not 0<st.st_size<=4096:
+                    raise AdapterError("yandex_not_configured")
+                token=f.read(4097).decode("ascii").strip()
+            if not valid_token(token):
+                raise AdapterError("yandex_not_configured")
+            return token
+        except (OSError,UnicodeError):
+            raise AdapterError("yandex_not_configured") from None
+
+
 def configured():
     try:
-        st=TOKEN.lstat()
-        return stat.S_ISREG(st.st_mode) and not st.st_mode & 0o077 and 0 < st.st_size <= 4096 and (SOURCE/"src/downloader.py").is_file()
-    except OSError:
+        read_token()
+        return (SOURCE/"src/downloader.py").is_file()
+    except AdapterError:
         return False
+
+
+def save_token(token):
+    if not valid_token(token):
+        raise AdapterError("yandex_invalid_token")
+    with TOKEN_LOCK:
+        temp=None
+        try:
+            TOKEN.parent.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            TOKEN.parent.mkdir(mode=0o700,exist_ok=True)
+            for folder in (TOKEN.parent.parent,TOKEN.parent):
+                st=folder.lstat()
+                if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.geteuid() or st.st_mode & 0o077:
+                    raise AdapterError("yandex_token_storage")
+            with tempfile.NamedTemporaryFile(dir=TOKEN.parent,prefix=".token-",delete=False) as f:
+                temp=Path(f.name)
+                os.fchmod(f.fileno(),0o600)
+                f.write(token.encode("ascii"))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp,TOKEN)
+        except OSError:
+            raise AdapterError("yandex_token_storage") from None
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+
+
+def remove_token():
+    with TOKEN_LOCK:
+        try:
+            TOKEN.unlink(missing_ok=True)
+        except OSError:
+            raise AdapterError("yandex_token_storage") from None
+
+
+def inspect_book(url, transport=None):
+    """Read only bounded book metadata from the existing client's service host."""
+    import httpx
+    uid=reference(url)
+    if not enabled():
+        raise AdapterError("yandex_not_configured")
+    token=read_token()
+    try:
+        with httpx.Client(timeout=httpx.Timeout(15,connect=5),follow_redirects=False,
+                          trust_env=False,transport=transport,
+                          headers={"auth-token":token,"User-Agent":"YaBooks-Server/2","Accept":"application/json"}) as client:
+            with client.stream("GET","https://api.bookmate.yandex.net/api/v5/books/"+uid) as response:
+                if response.status_code in (401,403):
+                    raise AdapterError("yandex_access_denied")
+                if response.status_code==404:
+                    raise AdapterError("yandex_book_not_found")
+                if response.status_code==429:
+                    raise AdapterError("yandex_rate_limit")
+                if 300<=response.status_code<400:
+                    raise AdapterError("yandex_http_redirect")
+                response.raise_for_status()
+                data=bytearray()
+                for chunk in response.iter_bytes(65536):
+                    data.extend(chunk)
+                    if len(data)>MAX_METADATA:
+                        raise AdapterError("yandex_invalid_metadata")
+        root=json.loads(data)
+        book=root.get("book",root) if isinstance(root,dict) else None
+        if not isinstance(book,dict) or not isinstance(book.get("title"),str):
+            raise AdapterError("yandex_invalid_metadata")
+        def safe(value,limit=300):
+            return "".join(c for c in value if c.isprintable())[:limit] if isinstance(value,str) else ""
+        names=[]
+        for source in (root,book):
+            for key in ("authors_objects","authors"):
+                items=source.get(key,[])
+                if isinstance(items,str):
+                    items=[items]
+                if not isinstance(items,list):
+                    continue
+                for item in items[:30]:
+                    name=safe(item.get("name") or item.get("title")) if isinstance(item,dict) else safe(item)
+                    if name and name not in names:
+                        names.append(name)
+        return {"title":safe(book["title"]),"authors":", ".join(names)[:500],
+                "description":safe(book.get("annotation"),2000),
+                "can_be_read":book.get("can_be_read") if isinstance(book.get("can_be_read"),bool) else None}
+    except (httpx.HTTPError,OSError):
+        raise AdapterError("yandex_network_error") from None
+    except (ValueError,TypeError):
+        raise AdapterError("yandex_invalid_metadata") from None
 
 
 def fetch(url, target, check):
@@ -98,8 +209,9 @@ async def export_epub(url, target):
             response.raise_for_status()
             return response.json()
 
-    token=TOKEN.read_text(encoding="utf-8").strip()
-    if not token or len(token)>4096 or any(ord(c)<33 or ord(c)>126 for c in token):
+    try:
+        token=read_token()
+    except AdapterError:
         return 2
     uid=reference(url)
     client=NonInteractive()

@@ -1,5 +1,6 @@
 """Server foundation with local administrator authentication."""
 import os
+import json
 import sqlite3
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
@@ -15,7 +16,7 @@ from pydantic import field_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.11"
+VERSION = "2.0.0-alpha.12"
 SCHEMA_VERSION = 6
 
 
@@ -68,6 +69,10 @@ class CatalogConfig(BaseModel):
 
 class CatalogSettings(BaseModel):
     items: list[CatalogConfig] = Field(max_length=20)
+
+
+class YandexInspect(BaseModel):
+    source_url: str = Field(min_length=1,max_length=2048)
 
 
 class NewJob(BaseModel):
@@ -129,7 +134,7 @@ body:has(.workspace)>section{padding:0;border:0}
 .workspace strong,.workspace small{overflow-wrap:anywhere}
 @media(max-width:740px){body:has(.workspace){margin:12px auto;padding:0 12px}.workspace .layout{display:block}.workspace nav{position:static;display:flex;flex-wrap:wrap;margin-bottom:12px}.workspace nav button{flex:1 1 100px;text-align:center}.workspace section,.workspace .panel{padding:12px}.workspace #jobs img{max-width:80px!important}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.11 · REFACTOR-001</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.12 · YANDEX-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -255,6 +260,51 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         require(request)
         require_json(request)
         return queue.transition(db_path, job_id, action)
+
+    @app.get("/api/v1/yandex/status")
+    def yandex_status(request: Request):
+        require(request)
+        return {"enabled":yandex.enabled(),"configured":yandex.configured()}
+
+    @app.post("/api/v1/yandex/token")
+    async def yandex_token(request: Request):
+        require(request)
+        require_json(request)
+        # Never return validation errors containing the submitted credential.
+        body=bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body)>8192:
+                raise HTTPException(413,"Request too large")
+        try:
+            data=json.loads(body)
+            if not isinstance(data,dict) or set(data)!={"token"}:
+                raise ValueError()
+            yandex.save_token(data["token"])
+        except (ValueError,UnicodeError):
+            raise HTTPException(422,"yandex_invalid_token") from None
+        except yandex.AdapterError as exc:
+            raise HTTPException(422 if str(exc)=="yandex_invalid_token" else 503,str(exc)) from None
+        return {"configured":yandex.configured()}
+
+    @app.post("/api/v1/yandex/token/remove")
+    def yandex_remove(request: Request):
+        require(request)
+        require_json(request)
+        try:
+            yandex.remove_token()
+        except yandex.AdapterError as exc:
+            raise HTTPException(503,str(exc)) from None
+        return {"configured":False}
+
+    @app.post("/api/v1/yandex/inspect")
+    def yandex_inspect(request: Request, body: YandexInspect):
+        require(request)
+        require_json(request)
+        try:
+            return yandex.inspect_book(body.source_url)
+        except yandex.AdapterError as exc:
+            raise HTTPException(422 if str(exc) in ("yandex_invalid_reference","yandex_not_configured") else 502,str(exc)) from None
 
     @app.get("/api/v1/providers")
     def providers(request: Request):

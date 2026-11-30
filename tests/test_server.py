@@ -668,3 +668,51 @@ class ServerTests(unittest.TestCase):
                     self.assertFalse(client.get("/api/v1/providers").json()["yandex"]["enabled"])
                 with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"configured",return_value=True):
                     self.assertTrue(client.get("/api/v1/providers").json()["yandex"]["enabled"])
+
+
+    def test_yandex_token_lifecycle_and_metadata(self):
+        import httpx
+        import os
+        from server import yandex
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            tokenfile=path/"secrets"/"yandex"/"token.txt"
+            source=path/"legacy"
+            (source/"src").mkdir(parents=True)
+            (source/"src"/"downloader.py").touch()
+            endpoint="/api/v1/yandex/token"
+            token="synthetic-test-secret-012345"
+            with patch.object(yandex,"TOKEN",tokenfile),patch.object(yandex,"SOURCE",source),patch.object(yandex,"enabled",return_value=True):
+                with TestClient(create_app(path)) as client:
+                    self.assertEqual(client.post(endpoint,json={"token":token}).status_code,401)
+                    set_password(path/"yabooks.sqlite3",PASSWORD)
+                    client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                    self.assertEqual(client.post(endpoint,json={"token":token},headers={"sec-fetch-site":"cross-site"}).status_code,403)
+                    invalid=client.post(endpoint,json={"token":"invalid secret"})
+                    self.assertEqual(invalid.status_code,422)
+                    self.assertNotIn("invalid secret",invalid.text)
+                    self.assertEqual(client.post(endpoint,json={"token":token}).json(),{"configured":True})
+                    self.assertEqual(tokenfile.stat().st_mode & 0o777,0o600)
+                    self.assertEqual(tokenfile.parent.stat().st_mode & 0o777,0o700)
+                    self.assertEqual(yandex.read_token(),token)
+                    self.assertNotIn(token,client.get("/api/v1/yandex/status").text)
+                    def handler(request):
+                        self.assertEqual(request.url.host,"api.bookmate.yandex.net")
+                        self.assertEqual(request.headers["auth-token"],token)
+                        return httpx.Response(200,json={"book":{"title":"Sample","authors":[{"name":"Author"}],"can_be_read":True}})
+                    result=yandex.inspect_book("https://books.yandex.ru/books/sample123",httpx.MockTransport(handler))
+                    self.assertEqual(result["title"],"Sample")
+                    self.assertEqual(result["authors"],"Author")
+                    self.assertTrue(result["can_be_read"])
+                    with self.assertRaisesRegex(yandex.AdapterError,"yandex_access_denied"):
+                        yandex.inspect_book("https://books.yandex.ru/books/sample123",httpx.MockTransport(lambda r:httpx.Response(401)))
+                    with self.assertRaisesRegex(yandex.AdapterError,"yandex_http_redirect"):
+                        yandex.inspect_book("https://books.yandex.ru/books/sample123",httpx.MockTransport(lambda r:httpx.Response(302,headers={"location":"https://example.org"})))
+                    with patch.object(yandex,"inspect_book",return_value=result):
+                        self.assertEqual(client.post("/api/v1/yandex/inspect",json={"source_url":"https://books.yandex.ru/books/sample123"}).json(),result)
+                    self.assertTrue(client.post(endpoint,json={"token":"replacement-token"}).json()["configured"])
+                    self.assertEqual(yandex.read_token(),"replacement-token")
+                    self.assertEqual(client.post(endpoint+"/remove",json={}).json(),{"configured":False})
+                    self.assertFalse(tokenfile.exists())
+                    self.assertFalse(yandex.configured())
