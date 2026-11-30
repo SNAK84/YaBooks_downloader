@@ -1485,3 +1485,37 @@ class ServerTests(unittest.TestCase):
                 set_password(Path(tmp)/"yabooks.sqlite3",PASSWORD)
                 client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
                 self.assertEqual(client.post(url+"finish",json={},headers={"sec-fetch-site":"cross-site"}).status_code,403)
+
+
+    def test_implicit_mobile_redirect_with_platform_query(self):
+        from unittest.mock import patch
+        from urllib.parse import urlsplit,parse_qs,urlencode
+        from server import yandex,yandex_oauth
+        with tempfile.TemporaryDirectory() as tmp:
+            tokenfile=Path(tmp)/"secrets"/"yandex"/"token.txt"
+            flow=yandex_oauth.ImplicitFlow()
+            with patch.dict("os.environ",{"YABOOKS_OAUTH_CLIENT_ID":"","YABOOKS_YANDEX_ENABLED":"1"}),patch.object(yandex,"TOKEN",tokenfile):
+                state=parse_qs(urlsplit(flow.start("admin")["authorization_url"]).query)["state"][0]
+                fragment=urlencode({"state":state,"access_token":"synthetic-mobile-token","token_type":"bearer","expires_in":"31536000","cid":"synthetic-client"})
+                base="https://"+yandex_oauth.LEGACY_REDIRECT_HOST
+                good=base+"/auth/finish?platform=ios#"+fragment
+                yandex.save_token("previous-synthetic-token")
+                for bad in (
+                    base+"/auth/finish?platform=ios&other=1#"+fragment,
+                    base+"/auth/finish?platform=ios&platform=ios#"+fragment,
+                    base+"/auth/finish?platform=unknown#"+fragment,
+                    base+"/unexpected?platform=ios#"+fragment,
+                    base+"/?platform=ios#"+fragment,
+                    good.replace("https:","http:",1),
+                    good.replace(yandex_oauth.LEGACY_REDIRECT_HOST,yandex_oauth.LEGACY_REDIRECT_HOST+".evil.example",1),
+                    good.replace(state,"incorrect",1),
+                    good+"&access_token=second-token",
+                    good.replace(state,"%D0%B0",1),
+                ):
+                    with self.assertRaisesRegex(yandex.AdapterError,"oauth_invalid_response"):
+                        flow.finish("admin",bad)
+                    self.assertEqual(yandex.read_token(),"previous-synthetic-token")
+                self.assertEqual(flow.finish("admin",good),{"status":"completed"})
+                self.assertEqual(yandex.read_token(),"synthetic-mobile-token")
+                with self.assertRaisesRegex(yandex.AdapterError,"oauth_no_attempt"):
+                    flow.finish("admin",good)

@@ -202,15 +202,21 @@ class ImplicitFlow:
                 if not isinstance(result_url,str) or not 1<=len(result_url)<=8192 or not result_url.isascii() or any(ord(ch)<=32 or ord(ch)==127 for ch in result_url) or chr(92) in result_url:
                     raise ValueError()
                 url=urlsplit(result_url)
-                if url.scheme!="https" or url.port not in (None,443) or url.username or url.password or url.query:
+                if url.scheme!="https" or url.port not in (None,443) or url.username is not None or url.password is not None:
                     raise ValueError()
-                legacy=p["client"]==LEGACY_CLIENT_ID and url.hostname==LEGACY_REDIRECT_HOST
-                verification=url.hostname=="oauth.yandex.ru" and url.path=="/verification_code"
+                # The original CLI's registered mobile redirect includes a
+                # platform selector in the query, while OAuth data is in
+                # the fragment. Allow only the observed route and selector.
+                legacy=p["client"]==LEGACY_CLIENT_ID and url.hostname==LEGACY_REDIRECT_HOST and (
+                    (url.path in ("","/") and not url.query)
+                    or (url.path=="/auth/finish" and url.query=="platform=ios")
+                )
+                verification=url.hostname=="oauth.yandex.ru" and url.path=="/verification_code" and not url.query
                 if not (legacy or verification):
                     raise ValueError()
                 fields=parse_qs(url.fragment,keep_blank_values=True,strict_parsing=True,max_num_fields=16)
                 states=fields.get("state",[])
-                if len(states)!=1 or not hmac.compare_digest(states[0],p["state"]):
+                if len(states)!=1 or not states[0].isascii() or not hmac.compare_digest(states[0],p["state"]):
                     raise ValueError()
                 if "error" in fields:
                     self.pending=None

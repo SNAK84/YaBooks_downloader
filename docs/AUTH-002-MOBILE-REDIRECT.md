@@ -1,0 +1,2 @@
+# alpha.19.3 — observed mobile redirect compatibility
+Allow only the observed legacy HTTPS /auth/finish?platform=ios endpoint in addition to the previously accepted query-free root. OAuth parameters remain in the fragment; validate exact hostname, session, state, expiry, token type and single use. Reject arbitrary query strings and paths. Keep registered-client callback and manual input unchanged. Tests use synthetic credentials only. Actual token acceptance still requires user-side verification. No schema or worker change.
