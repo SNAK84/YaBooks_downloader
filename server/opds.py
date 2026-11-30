@@ -6,6 +6,8 @@ import hmac
 import secrets
 import os
 import re
+import sqlite3
+from contextlib import closing
 from urllib.parse import urlsplit, urljoin, quote
 from defusedxml import ElementTree
 from server import engine
@@ -29,9 +31,10 @@ def catalog_url(value):
         raise engine.ProviderError("invalid_catalog_url") from None
 
 
-def catalogs():
+def catalogs(raw=None):
     try:
-        raw = json.loads(os.environ.get("YABOOKS_OPDS_CATALOGS", "[]"))
+        if raw is None:
+            raw = json.loads(os.environ.get("YABOOKS_OPDS_CATALOGS", "[]"))
         if not isinstance(raw,list) or len(raw)>20:
             raise ValueError()
         result = {}
@@ -48,6 +51,30 @@ def catalogs():
         return result
     except (ValueError,TypeError,KeyError,engine.ProviderError):
         raise engine.ProviderError("invalid_catalog_configuration") from None
+
+
+def seed_catalogs(db):
+    if db.execute("SELECT 1 FROM metadata WHERE key='opds_catalogs'").fetchone():
+        return
+    try:
+        initial = list(catalogs().values())
+    except engine.ProviderError:
+        # Invalid bootstrap configuration is recoverable through settings.
+        initial = []
+    db.execute("INSERT INTO metadata VALUES (?,?)", ("opds_catalogs", json.dumps(initial, ensure_ascii=False)))
+
+
+def saved_catalogs(path):
+    with closing(sqlite3.connect(path, timeout=5)) as db:
+        row = db.execute("SELECT value FROM metadata WHERE key='opds_catalogs'").fetchone()
+    return catalogs(json.loads(row[0])) if row else catalogs()
+
+
+def save_catalogs(path, raw):
+    validated = list(catalogs(raw).values())
+    with closing(sqlite3.connect(path, timeout=5)) as db, db:
+        db.execute("INSERT OR REPLACE INTO metadata VALUES (?,?)", ("opds_catalogs", json.dumps(validated,ensure_ascii=False)))
+    return validated
 
 
 def fetch_feed(url):

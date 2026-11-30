@@ -345,3 +345,33 @@ class ServerTests(unittest.TestCase):
         result=opds.parse_feed(json.dumps(feed).encode(),"https://example.org/opds",{"example.org"})
         self.assertEqual(result["items"][0]["navigation"][0]["url"],"https://example.org/section")
         self.assertEqual(result["pages"][0]["rel"],"next")
+
+
+    def test_catalog_settings_persist_and_validate(self):
+        from unittest.mock import patch
+        import json
+        initial={"id":"initial","name":"Initial","url":"https://example.org/opds","search_template":""}
+        updated={"id":"other","name":"Other","url":"https://example.org/feed","search_template":"https://example.org/search?q={searchTerms}"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            with patch.dict("os.environ",{"YABOOKS_OPDS_CATALOGS":json.dumps([initial])}):
+                with TestClient(create_app(path)) as client:
+                    self.assertEqual(client.get("/api/v1/settings/catalogs").status_code,401)
+                    set_password(path/"yabooks.sqlite3",PASSWORD)
+                    client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                    token=client.cookies.get(COOKIE)
+                    self.assertEqual(client.get("/api/v1/settings/catalogs").json()["items"],[initial])
+                    self.assertEqual(client.post("/api/v1/settings/catalogs",json={"items":[updated]},headers={"sec-fetch-site":"cross-site"}).status_code,403)
+                    self.assertEqual(client.post("/api/v1/settings/catalogs",json={"items":[{**updated,"url":"http://example.org"}]}).status_code,422)
+                    self.assertEqual(client.post("/api/v1/settings/catalogs",json={"items":[updated,updated]}).status_code,422)
+                    self.assertEqual(client.post("/api/v1/settings/catalogs",json={"items":[updated]}).status_code,200)
+            with patch.dict("os.environ",{"YABOOKS_OPDS_CATALOGS":"[]"}):
+                with TestClient(create_app(path)) as client:
+                    client.cookies.set(COOKIE,token)
+                    self.assertEqual(client.get("/api/v1/settings/catalogs").json()["items"],[updated])
+                    self.assertEqual(client.get("/api/v1/catalogs").json()["items"][0]["id"],"other")
+                    self.assertEqual(client.post("/api/v1/settings/catalogs",json={"items":[]}).status_code,200)
+            with patch.dict("os.environ",{"YABOOKS_OPDS_CATALOGS":json.dumps([initial])}):
+                with TestClient(create_app(path)) as client:
+                    client.cookies.set(COOKIE,token)
+                    self.assertEqual(client.get("/api/v1/catalogs").json()["items"],[])

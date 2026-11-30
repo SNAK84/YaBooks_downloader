@@ -15,7 +15,7 @@ from pydantic import field_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.5.1"
+VERSION = "2.0.0-alpha.5.2"
 SCHEMA_VERSION = 4
 
 
@@ -34,6 +34,7 @@ def initialize(path: Path) -> None:
         db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", ("instance_id", str(uuid4())))
         auth.migrate(db)
         queue.migrate(db)
+        opds.seed_catalogs(db)
         db.execute("PRAGMA user_version = 4")
 
 
@@ -54,6 +55,17 @@ COOKIE = "yabooks_session"
 class Credentials(BaseModel):
     username: str = Field(max_length=64)
     password: str = Field(max_length=128)
+
+
+class CatalogConfig(BaseModel):
+    id: str = Field(min_length=1,max_length=40)
+    name: str = Field(min_length=1,max_length=100)
+    url: str = Field(min_length=1,max_length=4096)
+    search_template: str = Field(default="",max_length=4096)
+
+
+class CatalogSettings(BaseModel):
+    items: list[CatalogConfig] = Field(max_length=20)
 
 
 class NewJob(BaseModel):
@@ -83,7 +95,7 @@ def page(body):
     return HTMLResponse("""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>YaBooks Downloader</title>
 <style>:root{color-scheme:light dark;font-family:system-ui}body{max-width:720px;margin:48px auto;padding:0 20px}section{border:1px solid #8886;border-radius:12px;padding:24px}label{display:block;margin:12px 0 4px}input,button{font:inherit;padding:9px;border-radius:6px;border:1px solid #888}button{cursor:pointer;margin-top:12px}small{opacity:.7}</style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.5.1 · CATALOG-001</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.5.2 · CATALOG-001</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -209,11 +221,25 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
             raise HTTPException(404, "File missing")
         return FileResponse(path, media_type="application/octet-stream", filename=name)
 
+    @app.get("/api/v1/settings/catalogs")
+    def get_catalog_settings(request: Request):
+        require(request)
+        return {"items":list(opds.saved_catalogs(db_path).values())}
+
+    @app.post("/api/v1/settings/catalogs")
+    def set_catalog_settings(request: Request, settings: CatalogSettings):
+        require(request)
+        require_json(request)
+        try:
+            return {"items":opds.save_catalogs(db_path,[c.model_dump() for c in settings.items])}
+        except engine.ProviderError as exc:
+            raise HTTPException(422,str(exc)) from None
+
     @app.get("/api/v1/catalogs")
     def catalog_list(request: Request):
         require(request)
         try:
-            return {"items":[{"id":c["id"],"name":c["name"],"search":bool(c["search_template"])} for c in opds.catalogs().values()]}
+            return {"items":[{"id":c["id"],"name":c["name"],"search":bool(c["search_template"])} for c in opds.saved_catalogs(db_path).values()]}
         except engine.ProviderError as exc:
             raise HTTPException(503, str(exc)) from None
 
@@ -221,7 +247,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     def catalog_books(request: Request, catalog_id: str, q: str = Query("", max_length=200), page_token: str | None = Query(None, max_length=12000)):
         require(request)
         try:
-            catalog = opds.catalogs().get(catalog_id)
+            catalog = opds.saved_catalogs(db_path).get(catalog_id)
             if catalog is None:
                 raise HTTPException(404, "Catalog not found")
             return opds.browse(catalog,q.strip(),engine.allowed_hosts(),token=page_token)
