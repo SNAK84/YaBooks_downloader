@@ -1,5 +1,7 @@
 """Official device authorization for an operator-owned OAuth client."""
 import hashlib
+import base64
+import ipaddress
 import hmac
 import json
 import os
@@ -223,4 +225,102 @@ class ImplicitFlow:
                 raise yandex.AdapterError("oauth_invalid_response") from None
             yandex.save_token(tokens[0])
             self.pending=None
+            return {"status":"completed"}
+
+
+CALLBACK_PATH="/oauth/yandex/callback"
+
+
+def callback_config():
+    client,secret=credentials()
+    # Do not assume the original third-party application permits our redirect.
+    if client==LEGACY_CLIENT_ID:
+        raise yandex.AdapterError("oauth_callback_not_configured")
+    redirect=os.environ.get("YABOOKS_OAUTH_CALLBACK_URL","").strip()
+    try:
+        if not redirect or len(redirect)>2048 or not redirect.isascii() or any(ord(ch)<=32 or ord(ch)==127 for ch in redirect) or chr(92) in redirect:
+            raise ValueError()
+        url=urlsplit(redirect)
+        if not url.hostname or url.username or url.password or url.path!=CALLBACK_PATH or url.query or url.fragment:
+            raise ValueError()
+        if url.scheme=="http":
+            ip=ipaddress.ip_address(url.hostname)
+            if ip.version!=4 or not any(ip in ipaddress.ip_network(net) for net in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","127.0.0.0/8")):
+                raise ValueError()
+        elif url.scheme!="https":
+            raise ValueError()
+        if url.port is not None and not 1<=url.port<=65535:
+            raise ValueError()
+    except ValueError:
+        raise yandex.AdapterError("oauth_callback_not_configured") from None
+    return client,secret,redirect
+
+
+def callback_available():
+    try:
+        callback_config()
+        return yandex.enabled()
+    except yandex.AdapterError:
+        return False
+
+
+class CallbackFlow:
+    """Single-use authorization code flow with S256 PKCE and local session binding."""
+    def __init__(self):
+        self.lock=threading.RLock()
+        self.pending=None
+
+    def cancel(self,session=None):
+        with self.lock:
+            if session is None or self.pending and hmac.compare_digest(self.pending["owner"],DeviceFlow.owner(session)):
+                self.pending=None
+
+    def start(self,session):
+        if not yandex.enabled():
+            raise yandex.AdapterError("oauth_callback_not_configured")
+        client,_,redirect=callback_config()
+        state=secrets.token_urlsafe(32)
+        verifier=secrets.token_urlsafe(48)
+        challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+        params={"response_type":"code","client_id":client,"redirect_uri":redirect,"state":state,
+                "code_challenge":challenge,"code_challenge_method":"S256"}
+        with self.lock:
+            self.pending={"owner":DeviceFlow.owner(session),"state":state,"verifier":verifier,
+                          "expires":time.monotonic()+600,"client":client,"redirect":redirect}
+        return {"authorization_url":BASE+"/authorize?"+urlencode(params),"expires_in":600}
+
+    def finish(self,session,data):
+        with self.lock:
+            p=self.pending
+            if not p or not hmac.compare_digest(p["owner"],DeviceFlow.owner(session)):
+                raise yandex.AdapterError("oauth_no_attempt")
+            if time.monotonic()>=p["expires"]:
+                self.pending=None
+                raise yandex.AdapterError("oauth_expired")
+            client,secret,redirect=callback_config()
+            if not yandex.enabled() or (client,redirect)!=(p["client"],p["redirect"]):
+                self.pending=None
+                raise yandex.AdapterError("oauth_callback_not_configured")
+            if not isinstance(data,dict) or set(data) not in ({"state","code"},{"state","error"}):
+                raise yandex.AdapterError("oauth_invalid_response")
+            state=data.get("state")
+            if not isinstance(state,str) or not state.isascii() or not hmac.compare_digest(state,p["state"]):
+                raise yandex.AdapterError("oauth_invalid_response")
+            # Consume only after session and state match; never exchange twice.
+            self.pending=None
+            if "error" in data:
+                raise yandex.AdapterError("oauth_denied")
+            code=data.get("code")
+            if not yandex.valid_token(code):
+                raise yandex.AdapterError("oauth_invalid_response")
+            params={"grant_type":"authorization_code","code":code,"client_id":client,"code_verifier":p["verifier"]}
+            if secret:
+                params["client_secret"]=secret
+            d=post("/token",params)
+            if "error" in d:
+                raise yandex.AdapterError(error_code(d["error"]))
+            token=d.get("access_token")
+            if not yandex.valid_token(token) or str(d.get("token_type","")).lower()!="bearer":
+                raise yandex.AdapterError("oauth_invalid_response")
+            yandex.save_token(token)
             return {"status":"completed"}

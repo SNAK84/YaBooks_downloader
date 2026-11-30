@@ -1431,3 +1431,57 @@ class ServerTests(unittest.TestCase):
                 response=client.post(url+"finish",json={"result_url":"secret"})
                 self.assertEqual(response.status_code,422)
                 self.assertNotIn("secret",response.text)
+
+
+    def test_callback_pkce_session_and_single_use(self):
+        from unittest.mock import patch
+        from urllib.parse import urlsplit,parse_qs
+        from server import yandex,yandex_oauth
+        import hashlib,base64
+        with tempfile.TemporaryDirectory() as tmp:
+            tokenfile=Path(tmp)/"secrets"/"yandex"/"token.txt"
+            env={"YABOOKS_OAUTH_CLIENT_ID":"own-client","YABOOKS_OAUTH_CLIENT_SECRET":"","YABOOKS_OAUTH_CALLBACK_URL":"http://192.168.13.10:8788/oauth/yandex/callback","YABOOKS_YANDEX_ENABLED":"1"}
+            with patch.dict("os.environ",env),patch.object(yandex,"TOKEN",tokenfile),patch.object(yandex_oauth,"post",return_value={"access_token":"synthetic-token","token_type":"bearer"}) as post:
+                flow=yandex_oauth.CallbackFlow()
+                self.assertTrue(yandex_oauth.callback_available())
+                result=flow.start("admin")
+                params=parse_qs(urlsplit(result["authorization_url"]).query)
+                self.assertEqual(params["response_type"],["code"])
+                self.assertEqual(params["code_challenge_method"],["S256"])
+                state=params["state"][0]
+                data={"state":state,"code":"synthetic-code"}
+                with self.assertRaisesRegex(yandex.AdapterError,"oauth_no_attempt"):
+                    flow.finish("other",data)
+                with self.assertRaisesRegex(yandex.AdapterError,"oauth_invalid_response"):
+                    flow.finish("admin",{"state":"wrong","code":"synthetic-code"})
+                post.assert_not_called()
+                self.assertEqual(flow.finish("admin",data),{"status":"completed"})
+                sent=post.call_args.args[1]
+                challenge=base64.urlsafe_b64encode(hashlib.sha256(sent["code_verifier"].encode()).digest()).decode().rstrip("=")
+                self.assertEqual(params["code_challenge"],[challenge])
+                self.assertEqual(yandex.read_token(),"synthetic-token")
+                with self.assertRaisesRegex(yandex.AdapterError,"oauth_no_attempt"):
+                    flow.finish("admin",data)
+
+    def test_callback_config_and_landing(self):
+        from unittest.mock import patch
+        from server import yandex_oauth
+        env={"YABOOKS_OAUTH_CLIENT_ID":"own-client","YABOOKS_OAUTH_CLIENT_SECRET":"","YABOOKS_YANDEX_ENABLED":"1"}
+        with patch.dict("os.environ",env):
+            for url in ("http://example.org/oauth/yandex/callback","https://example.org/wrong","https://example.org/oauth/yandex/callback?x=1"):
+                with patch.dict("os.environ",{"YABOOKS_OAUTH_CALLBACK_URL":url}):
+                    self.assertFalse(yandex_oauth.callback_available())
+            with patch.dict("os.environ",{"YABOOKS_OAUTH_CALLBACK_URL":"https://example.org/oauth/yandex/callback","YABOOKS_OAUTH_CLIENT_ID":yandex_oauth.LEGACY_CLIENT_ID}):
+                self.assertFalse(yandex_oauth.callback_available())
+        with tempfile.TemporaryDirectory() as tmp:
+            with TestClient(create_app(Path(tmp))) as client:
+                landing=client.get("/oauth/yandex/callback?code=synthetic-secret&state=x")
+                self.assertEqual(landing.status_code,200)
+                self.assertNotIn("synthetic-secret",landing.text)
+                self.assertEqual(landing.headers["Cache-Control"],"no-store")
+                self.assertIn("history.replaceState",landing.text)
+                url="/api/v1/yandex/callback/"
+                self.assertEqual(client.post(url+"finish",json={}).status_code,401)
+                set_password(Path(tmp)/"yabooks.sqlite3",PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                self.assertEqual(client.post(url+"finish",json={},headers={"sec-fetch-site":"cross-site"}).status_code,403)

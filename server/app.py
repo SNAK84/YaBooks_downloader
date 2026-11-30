@@ -16,7 +16,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.19.1"
+VERSION = "2.0.0-alpha.19.2"
 SCHEMA_VERSION = 9
 
 
@@ -209,7 +209,7 @@ body:has(.workspace)>small{font-size:12px}
  .workspace .profilecard summary{overflow-wrap:anywhere}.workspace .profilecard summary strong{margin-right:12px}.workspace .profilecard summary small{display:block;margin-left:17px;margin-top:3px;opacity:.75}.workspace .profilecard .widefield{grid-column:1/-1}.workspace .profilecard .fieldgrid{margin-top:10px}.workspace .profilecard input:not([type=checkbox]){display:block;width:100%;margin-top:5px}.workspace .subtle{font-size:.85rem;color:var(--accent);border:0;background:transparent}
 @media(max-width:740px){.workspace .layout{display:block}.workspace nav .navlabel{display:none}.workspace nav button{flex:1 1 135px}.workspace #jobs .jobcard{grid-template-columns:64px minmax(0,1fr);gap:10px;padding:10px}.workspace .jobart{width:64px;height:86px}.workspace .inputrow button{width:100%}.workspace .stats{gap:5px}.workspace .stat{padding:8px}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.19.1 · AUTH-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.19.2 · AUTH-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -217,6 +217,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     secure = secure_cookie if secure_cookie is not None else os.environ.get("YABOOKS_SECURE_COOKIE", "0") == "1"
     oauth_flow=yandex_oauth.DeviceFlow()
     implicit_flow=yandex_oauth.ImplicitFlow()
+    callback_flow=yandex_oauth.CallbackFlow()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -271,6 +272,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
             return JSONResponse({"detail": "Too many attempts" if status == 429 else "Invalid credentials"}, status_code=status)
         oauth_flow.cancel(request.cookies.get(COOKIE) or "")
         implicit_flow.cancel(request.cookies.get(COOKIE) or "")
+        callback_flow.cancel(request.cookies.get(COOKIE) or "")
         auth.revoke(db_path, request.cookies.get(COOKIE))
         response = JSONResponse({"username": "admin"})
         response.set_cookie(COOKIE, token, max_age=auth.SESSION_SECONDS, httponly=True,
@@ -285,6 +287,9 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     @app.post("/api/v1/auth/logout")
     def logout(request: Request):
         require_json(request)
+        callback_flow.cancel(request.cookies.get(COOKIE) or "")
+        implicit_flow.cancel(request.cookies.get(COOKIE) or "")
+        oauth_flow.cancel(request.cookies.get(COOKIE) or "")
         auth.revoke(db_path, request.cookies.get(COOKIE))
         response = JSONResponse({"status": "ok"})
         response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="strict")
@@ -396,6 +401,58 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         require(request)
         return {"enabled":yandex.enabled(),"configured":yandex.configured()}
 
+    @app.get("/api/v1/yandex/callback/status")
+    def callback_status(request: Request):
+        require(request)
+        return {"available":yandex_oauth.callback_available()}
+
+    @app.post("/api/v1/yandex/callback/start")
+    def callback_start(request: Request):
+        require(request)
+        require_json(request)
+        try:
+            oauth_flow.cancel()
+            implicit_flow.cancel()
+            return callback_flow.start(request.cookies.get(COOKIE))
+        except yandex.AdapterError as exc:
+            raise HTTPException(422,str(exc)) from None
+
+    @app.get("/oauth/yandex/callback")
+    def callback_landing():
+        # The top-level cross-site GET may omit the Strict session cookie.
+        # A same-origin POST after landing rechecks the local session and state.
+        return HTMLResponse("""<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>YaBooks — подключение аккаунта</title></head><body><h2>Подключение аккаунта Яндекса</h2><p id="result" role="status">Завершаем авторизацию…</p><p><a href="/#settings">Вернуться в настройки</a></p><script>
+const params=new URLSearchParams(location.search);
+history.replaceState(null,'',location.pathname);
+(async()=>{const out=document.getElementById('result');try{
+ const states=params.getAll('state'),codes=params.getAll('code'),errors=params.getAll('error');
+ if(states.length!==1||!((codes.length===1&&errors.length===0)||(codes.length===0&&errors.length===1)))throw Error();
+ const data= codes.length?{state:states[0],code:codes[0]}:{state:states[0],error:errors[0]};
+ const r=await fetch('/api/v1/yandex/callback/finish',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+ if(r.ok){location.replace('/#settings');return}
+ if(r.status===401){out.textContent='Локальная сессия завершена. Войдите в YaBooks и начните авторизацию заново.';return}
+ const d=await r.json();const labels={oauth_denied:'Вход отменён или отклонён',oauth_expired:'Срок входа истёк',oauth_no_attempt:'Нет активного входа',oauth_client_rejected:'OAuth-клиент отклонён',oauth_invalid_response:'Некорректный ответ авторизации',oauth_callback_not_configured:'Callback не настроен',oauth_network:'Ошибка связи с Яндексом'};
+ out.textContent=Object.hasOwn(labels,d.detail)?labels[d.detail]:'Не удалось получить токен. Начните вход заново.';
+}catch{out.textContent='Не удалось завершить вход. Вернитесь в настройки и повторите авторизацию.'}})();
+</script></body></html>""")
+
+    @app.post("/api/v1/yandex/callback/finish")
+    async def callback_finish(request: Request):
+        require(request)
+        require_json(request)
+        body=bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body)>8192:
+                raise HTTPException(413,"Request too large")
+        try:
+            from starlette.concurrency import run_in_threadpool
+            return await run_in_threadpool(callback_flow.finish,request.cookies.get(COOKIE),json.loads(body))
+        except (ValueError,UnicodeError):
+            raise HTTPException(422,"oauth_invalid_response") from None
+        except yandex.AdapterError as exc:
+            raise HTTPException(422,str(exc)) from None
+
     @app.get("/api/v1/yandex/implicit/status")
     def implicit_status(request: Request):
         require(request)
@@ -407,6 +464,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         require_json(request)
         try:
             oauth_flow.cancel()
+            callback_flow.cancel()
             return implicit_flow.start(request.cookies.get(COOKIE))
         except yandex.AdapterError as exc:
             raise HTTPException(422,str(exc)) from None
@@ -448,6 +506,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         require_json(request)
         try:
             implicit_flow.cancel()
+            callback_flow.cancel()
             return oauth_flow.start(request.cookies.get(COOKIE))
         except yandex.AdapterError as exc:
             raise HTTPException(422,str(exc)) from None
@@ -484,6 +543,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
                 raise ValueError()
             oauth_flow.cancel()
             implicit_flow.cancel()
+            callback_flow.cancel()
             yandex.save_token(data["token"])
         except (ValueError,UnicodeError):
             raise HTTPException(422,"yandex_invalid_token") from None
@@ -498,6 +558,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         try:
             oauth_flow.cancel()
             implicit_flow.cancel()
+            callback_flow.cancel()
             yandex.remove_token()
         except yandex.AdapterError as exc:
             raise HTTPException(503,str(exc)) from None
