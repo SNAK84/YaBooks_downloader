@@ -197,3 +197,36 @@ class ServerTests(unittest.TestCase):
                     set_password(Path(tmp)/"yabooks.sqlite3",PASSWORD)
                     client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
                     self.assertEqual(client.post("/api/v1/downloads",json={"source_url":base+query,"format":"epub","provider":"pending"}).status_code,422)
+
+
+    def test_direct_timeout_diagnostics(self):
+        from server import engine
+        from unittest.mock import patch
+        import socket
+        import ssl
+        import http.client
+        with tempfile.TemporaryDirectory() as tmp:
+            target=Path(tmp)/"sample"
+            url="https://example.org/sample.epub"
+            for stage, error, expected in (
+                ("request", TimeoutError(), "connect_timeout"),
+                ("getresponse", TimeoutError(), "response_timeout"),
+                ("getresponse", ssl.SSLError(), "tls_failed"),
+                ("request", socket.gaierror(), "dns_failed"),
+                ("getresponse", http.client.BadStatusLine("bad"), "http_protocol_error"),
+            ):
+                with patch.object(engine,"PinnedHTTPS") as conn:
+                    getattr(conn.return_value,stage).side_effect=error
+                    with self.assertRaisesRegex(engine.ProviderError, "^"+expected+"$"):
+                        engine.fetch(url,target,{"example.org"},lambda:None)
+                    conn.assert_called_once_with("example.org",timeout=10)
+                    if stage=="getresponse":
+                        conn.return_value.sock.settimeout.assert_called_with(60)
+                    conn.return_value.close.assert_called_once()
+            with patch.object(engine,"PinnedHTTPS") as conn:
+                response=conn.return_value.getresponse.return_value.__enter__.return_value
+                response.status=200
+                response.getheader.side_effect=lambda key,default=None: default
+                response.read1.side_effect=TimeoutError()
+                with self.assertRaisesRegex(engine.ProviderError,"^read_timeout$"):
+                    engine.fetch(url,target,{"example.org"},lambda:None)

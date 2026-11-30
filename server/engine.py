@@ -17,6 +17,9 @@ LOG = logging.getLogger(__name__)
 MAX_BYTES = 100 * 1024 * 1024
 MAX_EXPANDED = 300 * 1024 * 1024
 FORMATS = ("epub", "cbz")
+CONNECT_TIMEOUT = 10
+RESPONSE_TIMEOUT = 60
+READ_TIMEOUT = 60
 
 
 class ProviderError(Exception):
@@ -52,7 +55,10 @@ def check_reference(url, hosts):
 
 
 def public_addresses(host):
-    addresses = socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)
+    try:
+        addresses = socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        raise ProviderError("dns_failed") from None
     if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global or ipaddress.ip_address(a[4][0]).is_multicast for a in addresses):
         raise ProviderError("non_public_address")
     return addresses
@@ -61,6 +67,7 @@ def public_addresses(host):
 class PinnedHTTPS(http.client.HTTPSConnection):
     def connect(self):
         # Connect to the checked numeric address; TLS still verifies the hostname.
+        error = "connection_failed"
         for family, kind, proto, _, address in public_addresses(self.host):
             raw = socket.socket(family, kind, proto)
             raw.settimeout(self.timeout)
@@ -68,19 +75,35 @@ class PinnedHTTPS(http.client.HTTPSConnection):
                 raw.connect(address)
                 self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=self.host)
                 return
+            except ssl.SSLError:
+                raw.close()
+                raise ProviderError("tls_failed") from None
+            except TimeoutError:
+                error = "connect_timeout"
+                raw.close()
             except OSError:
                 raw.close()
-        raise ProviderError("connection_failed")
+        raise ProviderError(error)
 
 
 def fetch(url, target, hosts, check):
     u = check_reference(url, hosts)
-    conn = PinnedHTTPS(u.hostname, timeout=10)
+    conn = PinnedHTTPS(u.hostname, timeout=CONNECT_TIMEOUT)
     total = 0
     deadline = time.monotonic() + 180
+    stage = "connect"
     try:
+        check()
         conn.request("GET",(u.path or "/")+("?" + u.query if u.query else ""),headers={"Accept-Encoding":"identity","User-Agent":"YaBooks-Direct/1"})
+        stage = "response"
+        if conn.sock is not None:
+            conn.sock.settimeout(RESPONSE_TIMEOUT)
         with conn.getresponse() as response:
+            stage = "read"
+            check()
+            # The response may own the socket if the server closes the connection.
+            if conn.sock is not None:
+                conn.sock.settimeout(READ_TIMEOUT)
             if response.status != 200:
                 raise ProviderError("http_status_"+str(response.status))
             if response.getheader("Content-Encoding","identity").lower() != "identity":
@@ -105,6 +128,18 @@ def fetch(url, target, hosts, check):
                     raise ProviderError("incomplete_file")
                 out.flush()
                 os.fsync(out.fileno())
+    except TimeoutError:
+        raise ProviderError(stage + "_timeout") from None
+    except ssl.SSLError:
+        raise ProviderError("tls_failed") from None
+    except socket.gaierror:
+        raise ProviderError("dns_failed") from None
+    except http.client.IncompleteRead:
+        raise ProviderError("incomplete_file") from None
+    except http.client.HTTPException:
+        raise ProviderError("http_protocol_error") from None
+    except (ConnectionError, OSError):
+        raise ProviderError("io_failed") from None
     finally:
         conn.close()
     return total

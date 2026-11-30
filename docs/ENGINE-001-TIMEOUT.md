@@ -1,0 +1,2 @@
+# ENGINE-001 hotfix 2.0.0-alpha.4.2
+Connection timeout stays 10 seconds per address. HTTP response and socket read idle timeouts increase to 60 seconds. The existing 180-second transfer deadline is checked between reads, not a hard whole-request deadline. Errors are categorized; UI shows readable labels. No new retry automation, redirects, source credentials or schema changes. TLS verification and host restrictions unchanged. Tests mock the HTTP connection; actual remote server behavior requires deployment testing.
