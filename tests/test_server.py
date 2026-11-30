@@ -1709,6 +1709,37 @@ class ServerTests(unittest.TestCase):
                 self.assertIn("/1.m4a",calls[-1])
                 self.assertNotIn("synthetic",(cache/"1.json").read_text())
 
+    def test_render_resume_reuses_only_verified_completed_chapters(self):
+        from unittest.mock import patch
+        from server import prepare_audio as audio,resume_cache
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            cache=root/"rendered"
+            cache.mkdir(mode=0o700)
+            source=root/"source.m4a"
+            audio.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","sine=frequency=440:duration=1","-c:a","aac",str(source)])
+            chapters=[(1,"First",source),(2,"Second",source)]
+            def interrupted(stage,**fields):
+                if stage=="processing" and fields.get("chapter")==2:
+                    raise RuntimeError("interrupted")
+            with patch.dict("os.environ",{resume_cache.RENDER_ENV:str(cache)}):
+                with self.assertRaises(RuntimeError):
+                    audio.render(chapters,{"title":"Test"},"","m4a",root/"first.zip",report=interrupted,vbr="balanced")
+                self.assertTrue((cache/"1.json").is_file())
+                self.assertFalse((cache/"2.json").exists())
+                marker=(cache/"1.json").read_bytes()
+                with patch.object(audio,"run",wraps=audio.run) as run:
+                    audio.render(chapters,{"title":"Test"},"","m4a",root/"second.zip",vbr="balanced")
+                    self.assertEqual(sum(call.args[0][0]=="ffmpeg" for call in run.call_args_list),1)
+                self.assertEqual((cache/"1.json").read_bytes(),marker)
+                (cache/"1.m4a").write_bytes(b"corrupt")
+                with patch.object(audio,"run",wraps=audio.run) as run:
+                    audio.render(chapters,{"title":"Test"},"","m4a",root/"third.zip",vbr="balanced")
+                    self.assertEqual(sum(call.args[0][0]=="ffmpeg" for call in run.call_args_list),1)
+                with patch.object(audio,"run",wraps=audio.run) as run:
+                    audio.render(chapters,{"title":"Test"},"","m4a",root/"fourth.zip",vbr="high")
+                    self.assertEqual(sum(call.args[0][0]=="ffmpeg" for call in run.call_args_list),2)
+
     def test_paused_progress_from_persistent_cache(self):
         from server import queue,storage,resume_cache,progress
         from server.app import initialize

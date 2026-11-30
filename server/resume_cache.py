@@ -10,10 +10,15 @@ from uuid import UUID
 from urllib.parse import urlsplit, parse_qsl
 
 ENV="YABOOKS_RESUME_DIR"
+RENDER_ENV="YABOOKS_RENDER_CACHE_DIR"
 
 
 def eligible(job):
     return job["provider"]=="yandex" and job["format"] in ("mp3","m4a","m4b") and not job.get("source_job_id")
+
+
+def persistent_job(job):
+    return eligible(job) or (bool(job.get("source_job_id")) and job["format"] in ("mp3","m4a","m4b"))
 
 
 def cache_path(part):
@@ -43,7 +48,7 @@ def remove(part):
 
 def cleanup_job(db_path,job):
     from server import storage
-    if not eligible(job) or not job.get("work_dir"):
+    if not persistent_job(job) or not job.get("work_dir"):
         return True
     try:
         remove(storage.work_file(db_path,job))
@@ -141,7 +146,7 @@ def read_record(path):
     return value
 
 
-def saved_progress(part):
+def saved_progress(part,rendered=False):
     """Read display-only cache statistics; never trust them for reuse.
 
     Do not hash large audio files during dashboard polling. Full identity
@@ -149,7 +154,7 @@ def saved_progress(part):
     """
     try:
         root=private_dir(cache_path(part))
-        chapters=private_dir(root/"chapters")
+        chapters=private_dir(root/("rendered" if rendered else "chapters"))
     except (OSError,ValueError):
         return None
     count=None
@@ -189,7 +194,7 @@ def saved_progress(part):
                 size+=candidates[0]
         except (OSError,ValueError,TypeError):
             continue
-    result={"stage":"downloading","chapters_done":done,"bytes_done":size,"saved_only":True}
+    result={"stage":"processing" if rendered else "downloading","chapters_done":done,"bytes_done":size,"saved_only":True}
     if count is not None:
         result["chapters_total"]=count
     return result

@@ -1,5 +1,8 @@
 """Bounded local formatting of ordinary, authorized audio files."""
 import io
+import hashlib
+import os
+import shutil
 import json
 import math
 import subprocess
@@ -8,7 +11,7 @@ import warnings
 import zipfile
 from pathlib import Path
 from PIL import Image, ImageOps
-from server import metadata, audio_limits
+from server import metadata, audio_limits, resume_cache
 
 FORMATS=("m4a","mp3","m4b")
 VBR_QUALITY={"highest":("0","2"),"high":("2","1.5"),"balanced":("4","1"),"compact":("6","0.7"),"smallest":("8","0.5")}
@@ -135,6 +138,13 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
     if not audio_limits.has_space(target.parent,limits):
         raise AudioError("audio_disk_space")
     tags=book_tags(details,source)
+    cache_dir=os.environ.get(resume_cache.RENDER_ENV)
+    try:
+        cache=resume_cache.Cache(cache_dir) if cache_dir else None
+        if cache:
+            cache.record_total(len(chapters))
+    except (OSError,ValueError):
+        raise AudioError("audio_processing_failed") from None
     with tempfile.TemporaryDirectory(prefix=".audio-",dir=target.parent) as tmp:
         root=Path(tmp)
         jpg=cover_jpeg(cover)
@@ -142,6 +152,7 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
         if jpg:
             coverpath.write_bytes(jpg)
         outputs=[]
+        cover_sha=hashlib.sha256(jpg or b'').hexdigest()
         output_bytes=0
         durations=[]
         width=max(2,len(str(len(chapters))))
@@ -161,15 +172,52 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
                 cmd+=["-map","1:v:0","-c:v","copy","-disposition:v:0","attached_pic"]
             cmd+=encoding_args(mode,stream["codec_name"],bitrate,vbr)
             cmd+=args_tags(tags,text(title) or f"Глава {number}",f"{number}/{len(chapters)}")
-            run(cmd+[str(out)])
-            output_bytes+=out.stat().st_size
+            hit=None
+            if cache:
+                try:
+                    input_size,input_sha=resume_cache.digest(path)
+                    # Bind to input bytes, selected output settings, tags and cover.
+                    # Version the rendering recipe so future changes invalidate it.
+                    identity=json.dumps(["render-v1",input_size,input_sha,number,len(chapters),
+                        mode,bitrate,vbr,text(title),tags,cover_sha],sort_keys=True,ensure_ascii=True,separators=(",",":"))
+                    key=hashlib.sha256(identity.encode()).hexdigest()
+                    hit=cache.get(number,"."+ext,key)
+                    if hit:
+                        try:
+                            _,actual,_=probe(hit[0])
+                            if abs(actual-duration)>1.0:
+                                hit=None
+                        except AudioError:
+                            hit=None
+                except (OSError,ValueError):
+                    raise AudioError("audio_processing_failed") from None
+            if not hit:
+                if cache:
+                    cache.begin(number,"."+ext)
+                run(cmd+[str(out)])
+                _,actual,_=probe(out)
+                if abs(actual-duration)>1.0:
+                    raise AudioError("audio_duration_mismatch")
+                if out.stat().st_size+output_bytes>limits.output_bytes:
+                    raise AudioError("audio_output_limit")
+                if cache:
+                    saved=cache.commit(number,"."+ext,key,out,out.stat().st_size)
+                else:
+                    saved=out
+            else:
+                saved=hit[0]
+            output_bytes+=saved.stat().st_size
             if output_bytes>limits.output_bytes:
                 raise AudioError("audio_output_limit")
+            if saved!=out:
+                try:
+                    os.link(saved,out)
+                except OSError:
+                    if not audio_limits.has_space(root,limits,saved.stat().st_size):
+                        raise AudioError("audio_disk_space")
+                    shutil.copyfile(saved,out)
             if not audio_limits.has_space(root,limits):
                 raise AudioError("audio_disk_space")
-            _,actual,_=probe(out)
-            if abs(actual-duration)>1.0:
-                raise AudioError("audio_duration_mismatch")
             durations.append(actual)
             outputs.append(out)
             report("processing",chapters_done=len(outputs),chapters_total=len(chapters))

@@ -341,8 +341,10 @@ def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off",lim
         out=Path(temp)/("result."+("zip" if mode in ("m4a","mp3") else mode))
         env=audio_limits.child_env(limits)
         env.pop(resume_cache.ENV,None)
+        env.pop(resume_cache.RENDER_ENV,None)
         if persistent is not None:
             env[resume_cache.ENV]=str(persistent/"chapters")
+            env[resume_cache.RENDER_ENV]=str(resume_cache.private_dir(persistent/"rendered",True))
         proc=subprocess.Popen([sys.executable,"-m","server.yandex",url,str(out),mode,quality,str(bitrate),vbr],start_new_session=True,
                               stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL,env=env)

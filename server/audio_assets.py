@@ -10,7 +10,8 @@ import time
 import tempfile
 import zipfile
 from pathlib import Path
-from server import prepare_audio as audio,progress,audio_limits
+from contextlib import nullcontext
+from server import prepare_audio as audio,progress,audio_limits,resume_cache
 
 
 def chapter_entries(z,mode,limits=None):
@@ -142,12 +143,27 @@ def convert(path,source_mode,target,mode,bitrate,vbr,report=progress.noop,limits
 
 def process(path,source_mode,target,mode,bitrate,vbr,check,limits=None):
     limits=limits or audio_limits.current()
-    with tempfile.TemporaryDirectory(prefix=".local-audio-",dir=target.parent) as tmp:
+    persistent=None
+    try:
+        resume_cache.cache_path(target)
+    except ValueError:
+        pass
+    else:
+        try:
+            persistent,attempt=resume_cache.prepare(target)
+        except OSError:
+            raise audio.AudioError("audio_processing_failed") from None
+    context=nullcontext(str(attempt)) if persistent is not None else tempfile.TemporaryDirectory(prefix=".local-audio-",dir=target.parent)
+    with context as tmp:
         root=Path(tmp)
         out=root/("result.m4b" if mode=="m4b" else "result.zip")
         event=root/"progress.json"
+        env=audio_limits.child_env(limits)
+        env.pop(resume_cache.RENDER_ENV,None)
+        if persistent is not None:
+            env[resume_cache.RENDER_ENV]=str(resume_cache.private_dir(persistent/"rendered",True))
         proc=subprocess.Popen([sys.executable,"-m","server.audio_assets",str(path),source_mode,str(out),mode,str(bitrate),vbr],
-                              start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=audio_limits.child_env(limits))
+                              start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=env)
         deadline=time.monotonic()+limits.timeout_minutes*60
         try:
             while proc.poll() is None:
@@ -176,6 +192,8 @@ def process(path,source_mode,target,mode,bitrate,vbr,check,limits=None):
                     proc.wait()
                 except ProcessLookupError:
                     proc.wait()
+            if persistent is not None:
+                shutil.rmtree(attempt,ignore_errors=True)
 
 
 if __name__=="__main__":

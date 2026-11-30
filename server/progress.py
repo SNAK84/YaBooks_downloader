@@ -84,10 +84,12 @@ def fraction(data):
 def attach(db_path,job):
     if job["status"] in ("paused","failed","queued"):
         from server import storage, resume_cache
-        if resume_cache.eligible(job) and job.get("work_dir") and not job.get("restart_pending"):
+        if resume_cache.persistent_job(job) and job.get("work_dir") and not job.get("restart_pending"):
             try:
                 path=storage.work_file(db_path,job)
-                saved=resume_cache.saved_progress(path)
+                saved=resume_cache.saved_progress(path,rendered=True)
+                if saved is None and not job.get("source_job_id"):
+                    saved=resume_cache.saved_progress(path)
                 if saved is not None:
                     job["progress"]=saved
             except (OSError,ValueError,storage.StorageError):

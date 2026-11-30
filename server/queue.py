@@ -148,7 +148,7 @@ def clear_restart(path,job_id):
 def recover(path):
     with closing(connect(path)) as db, db:
         db.execute("UPDATE jobs SET status='queued', updated_at=? WHERE status='running'", (int(time.time()),))
-        terminal=[dict(row) for row in db.execute("SELECT * FROM jobs WHERE status IN ('completed','canceled') AND provider='yandex' AND work_dir<>''")]
+        terminal=[dict(row) for row in db.execute("SELECT * FROM jobs WHERE status IN ('completed','canceled') AND (provider='yandex' OR source_job_id<>'') AND work_dir<>''")]
     for row in terminal:
         resume_cache.cleanup_job(path,row)
 
@@ -164,7 +164,7 @@ def claim(path, providers=("direct",),include_local=False):
         if not row:
             return None
         settings=storage.load_db(db)
-        resume=resume_cache.eligible(dict(row)) and bool(row["work_dir"])
+        resume=resume_cache.persistent_job(dict(row)) and bool(row["work_dir"])
         result_dir=row["result_dir"] if resume and row["result_dir"] else settings.result_for(row["format"])
         work_dir=row["work_dir"] if resume else settings.work
         db.execute("UPDATE jobs SET status='running',updated_at=?,result_dir=?,work_dir=? WHERE id=?", (int(time.time()),result_dir,work_dir,row["id"]))
