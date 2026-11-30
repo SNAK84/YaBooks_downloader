@@ -1,6 +1,8 @@
 services:
   yabooks:
-    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.10
+    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.11
+    build:
+      context: .
     container_name: yabooks-downloader
     restart: unless-stopped
     user: "568:568"
@@ -8,7 +10,16 @@ services:
       - "${YABOOKS_BIND_IP:-127.0.0.1}:${YABOOKS_PORT:-8788}:8788"
     volumes:
       - "${YABOOKS_DATA_PATH:-/mnt/NVME/YaBooks/data}:/data"
+      - type: bind
+        source: ./src
+        target: /legacy/src
+        read_only: true
+        bind:
+          create_host_path: false
+      - "${YABOOKS_EXPORT_PATH:-yabooks-export}:/bookorbit-drop"
     environment:
+      YABOOKS_YANDEX_ENABLED: "${YABOOKS_YANDEX_ENABLED:-1}"
+      YABOOKS_EXPORT_ENABLED: "${YABOOKS_EXPORT_ENABLED:-0}"
       YABOOKS_OPDS_CATALOGS: "${YABOOKS_OPDS_CATALOGS:-[]}"
       YABOOKS_DIRECT_HOSTS: "${YABOOKS_DIRECT_HOSTS:-}"
       YABOOKS_SECURE_COOKIE: "${YABOOKS_SECURE_COOKIE:-0}"
@@ -19,3 +30,6 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+
+volumes:
+  yabooks-export:

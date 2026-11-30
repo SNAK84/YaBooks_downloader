@@ -15,7 +15,7 @@ from pydantic import field_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.10"
+VERSION = "2.0.0-alpha.11"
 SCHEMA_VERSION = 6
 
 
@@ -129,7 +129,7 @@ body:has(.workspace)>section{padding:0;border:0}
 .workspace strong,.workspace small{overflow-wrap:anywhere}
 @media(max-width:740px){body:has(.workspace){margin:12px auto;padding:0 12px}.workspace .layout{display:block}.workspace nav{position:static;display:flex;flex-wrap:wrap;margin-bottom:12px}.workspace nav button{flex:1 1 100px;text-align:center}.workspace section,.workspace .panel{padding:12px}.workspace #jobs img{max-width:80px!important}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.10 · YANDEX-001</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.11 · REFACTOR-001</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -259,7 +259,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     @app.get("/api/v1/providers")
     def providers(request: Request):
         require(request)
-        return {"direct": {"enabled": bool(engine.allowed_hosts()), "hosts": sorted(engine.allowed_hosts()), "formats": list(engine.FORMATS)}, "yandex":{"enabled":yandex.enabled() and yandex.configured(),"formats":["epub"]}}
+        return {"direct": {"enabled": bool(engine.allowed_hosts()), "hosts": sorted(engine.allowed_hosts()), "formats": list(engine.FORMATS)}, "yandex":{"enabled":yandex.enabled() and yandex.configured(),"configured":yandex.configured(),"formats":["epub"]}}
 
     @app.get("/api/v1/downloads/{job_id}/file")
     def result_file(request: Request, job_id: str):

@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 SOURCE = Path("/legacy")
-TOKEN = Path("/run/yabooks-yandex/token.txt")
+TOKEN = Path(os.environ.get("YABOOKS_DATA_DIR","/data")) / "secrets" / "yandex" / "token.txt"
 MAX_BYTES = 100 * 1024 * 1024
 
 

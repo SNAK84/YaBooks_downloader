@@ -1,0 +1,7 @@
+# REFACTOR-001 — 2.0.0-alpha.11
+
+One Compose file. Removed compose.build.yaml, compose.bookorbit.yaml and compose.yandex.yaml. All services use the single compose.yaml. Set persistent host paths and optional integration settings once in .env (ignored by Git). The image can be pulled normally; local development can use docker compose build. The local src checkout is mounted read-only at /legacy/src; no legacy code is packaged in the image. Keep checkout and image versions aligned. Existing credentials for the source may be moved locally to /data/secrets/yandex/token.txt (UID 568, mode 0600, parent 0700). No token acquisition or browser login is implemented in this step. Do not store secrets in .env. HTTP remains trusted LAN only.
+
+BookOrbit export defaults off. Set YABOOKS_EXPORT_ENABLED=1 and YABOOKS_EXPORT_PATH to an existing dedicated import directory to keep handoff. Do not use a library root. The fallback named volume is isolated from the library. Existing OPDS settings, profiles, jobs, files, sessions and export ledger are retained. Schema 6 unchanged; upgrades from schema 5 require a stopped database backup.
+
+The first tab is Yandex Books, with a separate authorized EPUB job form and status. OPDS, downloads, history, settings remain. No new live source capability, search, series, audio, browser authorization or DRM handling added. Tests cover UI markup and API status; actual Yandex export and browser UI still require acceptance. Native BookOrbit plugin after stable release.

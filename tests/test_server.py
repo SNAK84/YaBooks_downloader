@@ -510,7 +510,7 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(client.get("/api/v1/downloads").json()["total"],2)
                 self.assertEqual(client.get("/api/v1/downloads?scope=invalid").status_code,422)
                 html=client.get("/").text
-                for tab in ("search","downloads","history","settings"):
+                for tab in ("yandex","search","downloads","history","settings"):
                     self.assertIn('data-tab="'+tab+'"',html)
                     self.assertIn('id="tab-'+tab+'"',html)
                 self.assertEqual(opds.navigation("author","application/atom+xml","/a","https://example.org/opds")["label"],"Автор")
@@ -650,3 +650,21 @@ class ServerTests(unittest.TestCase):
             initialize(p)
             self.assertEqual(queue.get(p,"old"),old)
             self.assertEqual(queue.create(p,"https://books.yandex.ru/books/sample123","","epub","yandex")["provider"],"yandex")
+
+
+    def test_refactor_yandex_primary_and_provider_status(self):
+        from unittest.mock import patch
+        from server import yandex
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            with TestClient(create_app(path)) as client:
+                set_password(path/"yabooks.sqlite3",PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                html=client.get("/").text
+                self.assertIn('id="yandexadd"',html)
+                self.assertIn("showTab(location.hash.slice(1)||'yandex')",html)
+                self.assertLess(html.index('data-tab="yandex"'),html.index('data-tab="search"'))
+                with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"configured",return_value=False):
+                    self.assertFalse(client.get("/api/v1/providers").json()["yandex"]["enabled"])
+                with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"configured",return_value=True):
+                    self.assertTrue(client.get("/api/v1/providers").json()["yandex"]["enabled"])
