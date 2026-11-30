@@ -15,7 +15,7 @@ from pydantic import field_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.4"
+VERSION = "2.0.0-alpha.4.1"
 SCHEMA_VERSION = 4
 
 
@@ -70,18 +70,20 @@ class NewJob(BaseModel):
             raise ValueError("Invalid URL")
         try:
             url = urlsplit(value)
-            if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment or url.port not in (None, 443):
-                raise ValueError("HTTPS URL without credentials, query or fragment required")
-            return urlunsplit(("https", url.netloc.lower(), url.path or "/", "", ""))
-        except ValueError:
-            raise ValueError("Invalid source URL") from None
+            if url.scheme != "https" or not url.hostname or url.username or url.password or url.fragment or url.port not in (None, 443):
+                raise ValueError("HTTPS URL without credentials or fragment required")
+            if url.query:
+                engine.check_reference(value, engine.allowed_hosts())
+            return urlunsplit(("https", url.netloc.lower(), url.path or "/", url.query, ""))
+        except (ValueError, engine.ProviderError):
+            raise ValueError("Invalid or disallowed HTTPS URL parameters") from None
 
 
 def page(body):
     return HTMLResponse("""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>YaBooks Downloader</title>
 <style>:root{color-scheme:light dark;font-family:system-ui}body{max-width:720px;margin:48px auto;padding:0 20px}section{border:1px solid #8886;border-radius:12px;padding:24px}label{display:block;margin:12px 0 4px}input,button{font:inherit;padding:9px;border-radius:6px;border:1px solid #888}button{cursor:pointer;margin-top:12px}small{opacity:.7}</style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.4 · ENGINE-001</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.4.1 · ENGINE-001</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -168,6 +170,8 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     def add_job(request: Request, job: NewJob):
         require(request)
         require_json(request)
+        if job.provider != "direct" and urlsplit(job.source_url).query:
+            raise HTTPException(422, "URL parameters require direct provider")
         if job.provider == "direct":
             if job.format not in engine.FORMATS:
                 raise HTTPException(422, "Direct provider supports EPUB and CBZ only")

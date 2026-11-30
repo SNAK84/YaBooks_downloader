@@ -3,13 +3,14 @@ import http.client
 import ipaddress
 import logging
 import os
+import re
 import socket
 import ssl
 import threading
 import time
 import zipfile
 from pathlib import PurePosixPath
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qsl
 from server import queue
 
 LOG = logging.getLogger(__name__)
@@ -34,12 +35,19 @@ def check_reference(url, hosts):
     try:
         u = urlsplit(url)
         if (u.scheme != "https" or not u.hostname or u.hostname not in hosts
-                or u.username or u.password or u.query or u.fragment or u.port not in (None,443)
+                or u.username or u.password or u.fragment or u.port not in (None,443)
                 or not u.path.isascii() or any(ord(c)<=32 or ord(c)==127 for c in url)
                 or chr(92) in url):
             raise ValueError()
+        if u.query:
+            pairs = parse_qsl(u.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2, encoding="ascii", errors="strict")
+            params = dict(pairs)
+            if len(params) != len(pairs) or set(params) != {"out", "md5"}:
+                raise ValueError()
+            if params["out"] not in FORMATS or not re.fullmatch(r"[a-fA-F0-9]{32}", params["md5"]):
+                raise ValueError()
         return u
-    except ValueError:
+    except (ValueError, UnicodeError):
         raise ProviderError("source_not_allowed") from None
 
 
@@ -71,7 +79,7 @@ def fetch(url, target, hosts, check):
     total = 0
     deadline = time.monotonic() + 180
     try:
-        conn.request("GET",u.path or "/",headers={"Accept-Encoding":"identity","User-Agent":"YaBooks-Direct/1"})
+        conn.request("GET",(u.path or "/")+("?" + u.query if u.query else ""),headers={"Accept-Encoding":"identity","User-Agent":"YaBooks-Direct/1"})
         with conn.getresponse() as response:
             if response.status != 200:
                 raise ProviderError("http_status_"+str(response.status))

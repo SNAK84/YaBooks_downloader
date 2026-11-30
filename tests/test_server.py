@@ -169,3 +169,31 @@ class ServerTests(unittest.TestCase):
             initialize(p)
             self.assertEqual(queue.get(p,"old")["provider"],"pending")
             self.assertEqual(queue.get(p,"old")["status"],"paused")
+
+
+    def test_direct_query_validation_and_forwarding(self):
+        from server import engine
+        from unittest.mock import patch, MagicMock
+        from server.app import NewJob
+        base = "https://example.org/download"
+        query = "?out=epub&md5=" + "a"*32
+        with patch.dict("os.environ", {"YABOOKS_DIRECT_HOSTS":"example.org"}):
+            self.assertEqual(NewJob(source_url=base+query,format="epub",provider="direct").source_url,base+query)
+            for suffix in ("?token=secret", query+"&token=secret", query+"&out=epub", "?out=epub&md5=x", "?out=mp3&md5="+"a"*32):
+                with self.assertRaises(engine.ProviderError):
+                    engine.check_reference(base+suffix,{"example.org"})
+            with self.assertRaises(engine.ProviderError):
+                engine.check_reference(base+query,{"other.example"})
+            with tempfile.TemporaryDirectory() as tmp:
+                with patch.object(engine,"PinnedHTTPS") as conn:
+                    response=conn.return_value.getresponse.return_value.__enter__.return_value
+                    response.status=200
+                    response.getheader.side_effect=lambda key, default=None: {"Content-Length":"3"}.get(key,default)
+                    response.read1.side_effect=[b"abc",b""]
+                    target=Path(tmp)/"sample"
+                    self.assertEqual(engine.fetch(base+query,target,{"example.org"},lambda:None),3)
+                    self.assertEqual(conn.return_value.request.call_args.args[:2],("GET","/download"+query))
+                with TestClient(create_app(Path(tmp))) as client:
+                    set_password(Path(tmp)/"yabooks.sqlite3",PASSWORD)
+                    client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                    self.assertEqual(client.post("/api/v1/downloads",json={"source_url":base+query,"format":"epub","provider":"pending"}).status_code,422)
