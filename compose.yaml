@@ -1,6 +1,6 @@
 services:
   yabooks:
-    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.1
+    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.2
     container_name: yabooks-downloader
     restart: unless-stopped
     user: "568:568"
@@ -8,6 +8,8 @@ services:
       - "${YABOOKS_BIND_IP:-127.0.0.1}:${YABOOKS_PORT:-8788}:8788"
     volumes:
       - "${YABOOKS_DATA_PATH:-/mnt/NVME/YaBooks/data}:/data"
+    environment:
+      YABOOKS_SECURE_COOKIE: "${YABOOKS_SECURE_COOKIE:-0}"
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=32m
