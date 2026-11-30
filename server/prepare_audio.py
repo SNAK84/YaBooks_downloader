@@ -32,7 +32,7 @@ def run(args,timeout=300):
 def probe(path):
     try:
         data=json.loads(run(["ffprobe","-v","error","-protocol_whitelist","file,pipe",
-            "-show_entries","stream=codec_type,codec_name,codec_tag_string,sample_rate,channels:format=duration:format_tags:chapter=start_time,end_time",
+            "-show_entries","stream=codec_type,codec_name,codec_tag_string,sample_rate,channels,bit_rate:format=duration:format_tags:chapter=start_time,end_time",
             "-of","json",str(path)],30))
         streams=[s for s in data.get("streams",[]) if s.get("codec_type")=="audio"]
         if len(streams)!=1 or streams[0].get("codec_name") not in ("aac","mp3") or streams[0].get("codec_tag_string")=="enca":

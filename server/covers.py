@@ -80,6 +80,9 @@ def cached(path, directory):
     if path.suffix.lower()==".cbz":
         from server.prepare_cbz import thumbnail
         data = thumbnail(path)
+    elif path.suffix.lower() in (".zip",".m4b"):
+        from server.audio_assets import cover
+        data = cover(path)
     else:
         data = extract(path)
     if data is None:

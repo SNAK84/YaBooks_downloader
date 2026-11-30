@@ -1186,3 +1186,23 @@ class ServerTests(unittest.TestCase):
                 NewJob(**data,audio_bitrate=96)
             with self.assertRaises(ValidationError):
                 NewJob(**{**data,"format":"epub"})
+
+
+    def test_audio_assets_info_and_cover(self):
+        import io
+        from PIL import Image
+        from server import prepare_audio as audio,audio_assets,covers
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/"source.m4a"
+            audio.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","sine=frequency=440:duration=1.2","-c:a","aac",str(source)])
+            jpg=io.BytesIO()
+            Image.new("RGB",(80,120),"red").save(jpg,format="JPEG")
+            for mode in ("m4a","m4b"):
+                target=root/("original.m4b" if mode=="m4b" else "original.zip")
+                audio.render([(1,"Chapter",source)],{"title":"Test","authors":["Author"]},"https://example.org",mode,target,jpg.getvalue())
+                self.assertIsNotNone(covers.cached(target,root/"covers"))
+                info=audio_assets.inspect(target,mode)
+                self.assertEqual(info["chapters"],1)
+                self.assertEqual(info["codecs"],["aac"])
+                self.assertGreater(info["average_kbps"],0)

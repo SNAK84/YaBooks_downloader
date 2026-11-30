@@ -386,13 +386,28 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
             raise HTTPException(422,"Metadata unavailable")
         return queue.update_metadata(db_path,job_id,data)
 
+    @app.get("/api/v1/downloads/{job_id}/audio-info")
+    def audio_info(request: Request, job_id: str):
+        require(request)
+        from server import audio_assets,prepare_audio
+        job=queue.get(db_path,job_id)
+        if job["status"]!="completed" or job["format"] not in prepare_audio.FORMATS:
+            raise HTTPException(409,"Completed audio required")
+        path=db_path.parent/"results"/(job["id"]+"."+metadata.artifact_suffix(job["format"]))
+        if not path.is_file() or path.is_symlink() or path.stat().st_size!=job["size_bytes"]:
+            raise HTTPException(404,"File unavailable")
+        try:
+            return audio_assets.inspect(path,job["format"])
+        except Exception:
+            raise HTTPException(422,"Audio information unavailable") from None
+
     @app.get("/api/v1/downloads/{job_id}/cover")
     def result_cover(request: Request, job_id: str):
         require(request)
         job = queue.get(db_path, job_id)
-        if job["status"] != "completed" or job["format"] not in engine.FORMATS:
+        if job["status"] != "completed" or job["format"] not in ("epub","cbz","m4a","mp3","m4b"):
             raise HTTPException(404, "Cover unavailable")
-        path = db_path.parent / "results" / (job["id"] + "." + job["format"])
+        path = db_path.parent / "results" / (job["id"] + "." + metadata.artifact_suffix(job["format"]))
         if not path.is_file():
             raise HTTPException(404, "File missing")
         target = covers.cached(path, db_path.parent / "covers")
