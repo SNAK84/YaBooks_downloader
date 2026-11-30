@@ -16,7 +16,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.21.1"
+VERSION = "2.0.0-alpha.21.2"
 SCHEMA_VERSION = 12
 
 
@@ -216,8 +216,18 @@ body:has(.workspace)>small{font-size:12px}
 .workspace .jobactions{margin-top:10px}
 .workspace .downloadbutton{display:inline-block;background:var(--accent);color:light-dark(white,#111827);border-radius:8px;padding:10px 12px;text-decoration:none;font-size:.9rem}
 .workspace .danger{color:light-dark(#a51c30,#ffb1b8)}
-.workspace .audioresult{margin:12px 0;background:var(--muted);border-radius:8px;padding:12px 14px}
-.workspace .audioresult h4{font-size:.87rem;font-weight:600;margin:0 0 10px}
+.workspace .audioresult{margin:12px 0;background:var(--muted);border-radius:8px;overflow:hidden}
+.workspace .audioresult>summary{display:flex;align-items:center;gap:8px;list-style:none;padding:10px 12px;font-size:.87rem;cursor:pointer}
+.workspace .audioresult>summary::-webkit-details-marker{display:none}
+.workspace .audioresult>summary::before{content:'›';font-size:1.2em;line-height:1;flex:none;transition:transform .15s}
+.workspace .audioresult[open]>summary::before{transform:rotate(90deg)}
+.workspace .audioresult>summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:8px}
+.workspace .audioresulttitle{font-weight:600;flex:1;min-width:0}
+.workspace .audioresultchange{font-weight:600;font-variant-numeric:tabular-nums;flex:none}
+.workspace .audioresultchange[data-tone="saving"]{color:light-dark(#166534,#86efac)}
+.workspace .audioresultchange[data-tone="growth"]{color:light-dark(#92400e,#fcd69a)}
+.workspace .audioresult[open] .audioresultgrid{border-top:1px solid var(--line);padding:12px 14px}
+@media(max-width:450px){.workspace .audioresult>summary{flex-wrap:wrap}.workspace .audioresultchange{margin-left:auto}}
 .workspace .audioresultgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .workspace .audioresultmetric{min-width:0;display:grid;align-content:start;gap:4px;padding-inline-start:12px;border-inline-start:1px solid var(--line)}
 .workspace .audioresultmetric:first-child{padding-inline-start:0;border:0}
@@ -246,7 +256,7 @@ body:has(.workspace)>small{font-size:12px}
  .workspace .profilecard summary{overflow-wrap:anywhere}.workspace .profilecard summary strong{margin-right:12px}.workspace .profilecard summary small{display:block;margin-left:17px;margin-top:3px;opacity:.75}.workspace .profilecard .widefield{grid-column:1/-1}.workspace .profilecard .fieldgrid{margin-top:10px}.workspace .profilecard input:not([type=checkbox]){display:block;width:100%;margin-top:5px}.workspace .subtle{font-size:.85rem;color:var(--accent);border:0;background:transparent}
 @media(max-width:740px){.workspace .layout{display:block}.workspace nav .navlabel{display:none}.workspace nav button{flex:1 1 135px}.workspace #jobs .jobcard{grid-template-columns:64px minmax(0,1fr);gap:10px;padding:10px}.workspace .jobart{width:64px;height:86px}.workspace .inputrow button{width:100%}.workspace .stats{gap:5px}.workspace .stat{padding:8px}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.21.1 · AUTH-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.21.2 · AUTH-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:

@@ -1730,6 +1730,10 @@ class ServerTests(unittest.TestCase):
         from server.dashboard import DASHBOARD
         result=DASHBOARD.split("function audioResult(",1)[1].split("function audioActions(",1)[0]
         self.assertIn("audioresultgrid",result)
+        self.assertIn("const root=document.createElement('details')",result)
+        self.assertIn("summary.append(heading,change)",result)
+        self.assertIn("openResults.has(card.id)",DASHBOARD)
+        self.assertNotIn("root.open=true",result)
         self.assertIn("Изменение размера",result)
         self.assertIn("Главы и длительность",result)
         actions=DASHBOARD.split("function audioActions(",1)[1].split("function elapsedText(",1)[0]
