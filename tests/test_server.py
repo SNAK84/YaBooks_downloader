@@ -911,18 +911,28 @@ class ServerTests(unittest.TestCase):
             with self.assertRaisesRegex(audio.AudioError,"audio_incomplete"):
                 audio.render([chapters[0],chapters[0]],details,url,"m4a",root/"bad.zip")
 
-    def test_audio_export_requires_explicit_file_manifest(self):
+    def test_audio_export_requires_direct_authorized_files(self):
         import asyncio
         from server import yandex,prepare_audio
-        from unittest.mock import Mock
+        from unittest.mock import Mock,AsyncMock
         with tempfile.TemporaryDirectory() as tmp:
             target=Path(tmp)/"audio.zip"
             client=Mock()
-            for info in ({"audiobook":{"can_be_read":True}},
-                         {"audiobook":{"export":{"allowed":True,"chapters":[{"number":1,"url":"https://api.bookmate.yandex.net/stream.m3u8"}]}}}):
-                self.assertEqual(asyncio.run(yandex.export_audio(client,info,{},"https://books.yandex.ru/audiobooks/sample123",target,"m4a",prepare_audio)),25)
-                self.assertFalse(target.exists())
+            client.api_get=AsyncMock(return_value={"tracks":[{"number":1,"offline":{"max_bit_rate":{"url":"https://api.bookmate.yandex.net/stream.m3u8"}}}]})
+            url="https://books.yandex.ru/audiobooks/sample123"
+            self.assertEqual(asyncio.run(yandex.export_audio(client,{"audiobook":{"can_be_read":True}}, {},url,target,"m4a",prepare_audio)),36)
+            client.api_get.assert_awaited_once()
+            self.assertFalse(target.exists())
             client.client.stream.assert_not_called()
+            client.api_get.reset_mock()
+            self.assertEqual(asyncio.run(yandex.export_audio(client,{"audiobook":{"can_be_read":False}}, {},url,target,"m4a",prepare_audio)),31)
+            client.api_get.assert_not_called()
+            direct="https://api.bookmate.yandex.net/authorized.m4a"
+            self.assertEqual(yandex.playlist_files({"tracks":[{"number":2,"download":{"allowed":True,"url":direct}},{"number":1,"download":{"allowed":True,"url":direct}}]},500),[(1,"",direct),(2,"",direct)])
+            with self.assertRaisesRegex(yandex.AdapterError,"audio_incomplete"):
+                yandex.playlist_files({"tracks":[{"number":2,"download":{"allowed":True,"url":direct}}]},500)
+            with self.assertRaisesRegex(yandex.AdapterError,"audio_file_origin_unsupported"):
+                yandex.playlist_files({"tracks":[{"number":1,"download":{"allowed":True,"url":"https://example.invalid/file.m4a"}}]},500)
 
 
     def test_audio_access_diagnostics(self):
@@ -934,8 +944,8 @@ class ServerTests(unittest.TestCase):
             ({}, "audio_availability_unknown"),
             ({"can_be_read":False,"export":{"allowed":True,"chapters":[{}]}}, "audio_access_denied"),
             ({"can_be_listened":False}, "audio_access_denied"),
-            ({"can_be_listened":True}, "audio_export_unavailable"),
-            ({"can_be_read":True}, "audio_export_unavailable"),
+            ({"can_be_listened":True}, "audio_playlist_required"),
+            ({"can_be_read":True}, "audio_playlist_required"),
             ({"export":{"allowed":True,"chapters":[]}}, "audio_incomplete"),
             ({"export":{"allowed":True,"chapters":[{"url":"https://example.invalid/private"}]}}, "ready"),
         ]

@@ -32,6 +32,7 @@ EXIT_ERRORS = {
     22:"invalid_cbz",23:"comic_export_unavailable",24:"comic_export_host_not_allowed",
     25:"audio_export_unavailable",26:"audio_incomplete",27:"audio_processing_failed",28:"audio_invalid_input",29:"audio_duration_mismatch",30:"audio_size_limit",
     31:"audio_access_denied",32:"audio_availability_unknown",33:"yandex_auth_required",34:"yandex_forbidden",35:"yandex_book_not_found",
+    36:"audio_stream_only",37:"audio_file_origin_unsupported",
 }
 VALIDATION_EXIT = {value:code for code,value in EXIT_ERRORS.items()}
 TOKEN_LOCK = threading.RLock()
@@ -134,21 +135,18 @@ def remove_token():
 
 
 def audio_export_status(book):
-    """Classify access without exposing URLs, credentials or raw service data.
-
-    A missing reading flag is not an authentication failure, and does not
-    authorize export. Only an explicit positive export manifest can permit
-    the file-transfer stage; an explicit negative entitlement always wins.
-    """
+    """Classify metadata without mistaking a missing export field for denial."""
     if not isinstance(book,dict):
         return "audio_availability_unknown"
     if book.get("can_be_read") is False or book.get("can_be_listened") is False:
         return "audio_access_denied"
     export=book.get("export")
+    if isinstance(export,dict) and export.get("allowed") is False:
+        return "audio_access_denied"
     if not isinstance(export,dict) or export.get("allowed") is not True:
         if book.get("can_be_read") is not True and book.get("can_be_listened") is not True:
             return "audio_availability_unknown"
-        return "audio_export_unavailable"
+        return "audio_playlist_required"
     if not isinstance(export.get("chapters"),list) or not export["chapters"]:
         return "audio_incomplete"
     return "ready"
@@ -287,7 +285,7 @@ async def export_epub(url, target, mode=None):
         book=info.get(kind,info)
         if fmt=="audio":
             status=audio_export_status(book)
-            if status!="ready":
+            if status not in ("ready","audio_playlist_required"):
                 return VALIDATION_EXIT[status]
             return await export_audio(client,info,details,url,target,mode,prepare_audio)
         if not isinstance(book,dict) or book.get("can_be_read") is not True:
@@ -342,34 +340,83 @@ async def export_epub(url, target, mode=None):
         await client.close()
 
 
+def direct_audio_link(link):
+    """Only consume direct media URLs supplied as-is by the service."""
+    if not isinstance(link,str) or len(link)>8192:
+        return None
+    try:
+        p=urlsplit(link)
+        if p.scheme!="https" or p.port not in (None,443) or p.username or p.password or p.fragment:
+            return None
+        if not p.path.lower().endswith((".m4a",".mp3")):
+            return None
+        if p.hostname!="api.bookmate.yandex.net":
+            raise AdapterError("audio_file_origin_unsupported")
+        return link
+    except ValueError:
+        return None
+
+
+def playlist_files(playlist,limit):
+    """Select ordinary direct files only, never rewrite or resolve streaming URLs."""
+    tracks=playlist.get("tracks") if isinstance(playlist,dict) else None
+    if not isinstance(tracks,list) or not 0<len(tracks)<=limit:
+        raise AdapterError("audio_incomplete")
+    selected=[]
+    for track in tracks:
+        if not isinstance(track,dict) or type(track.get("number")) is not int:
+            raise AdapterError("audio_incomplete")
+        if track.get("encrypted") or track.get("drm") or track.get("can_be_read") is False or track.get("can_be_listened") is False:
+            raise AdapterError("audio_access_denied")
+        # Do not treat an offline playback URL as permission for file export.
+        # Only a distinct, direct file offered for download is eligible here.
+        offered=track.get("download")
+        if not isinstance(offered,dict) or offered.get("allowed") is not True:
+            raise AdapterError("audio_stream_only")
+        link=direct_audio_link(offered.get("url"))
+        if not link:
+            raise AdapterError("audio_stream_only")
+        selected.append((track["number"],track.get("title",""),link))
+    return ordered_files(selected)
+
+
+def ordered_files(selected):
+    selected.sort(key=lambda item:item[0])
+    if [n for n,_,_ in selected]!=list(range(1,len(selected)+1)):
+        raise AdapterError("audio_incomplete")
+    return selected
+
+
 async def export_audio(client,info,details,url,target,mode,audio):
-    """Accept only an explicit file-export manifest, never offline streaming URLs."""
+    """Read the original client's chapter listing; require authorized direct files."""
     if mode not in audio.FORMATS:
         return 25
     book=info.get("audiobook",info)
     status=audio_export_status(book)
-    if status!="ready":
+    if status not in ("ready","audio_playlist_required"):
         return VALIDATION_EXIT[status]
-    export=book["export"]
-    tracks=export.get("chapters")
-    if not isinstance(tracks,list) or not 0<len(tracks)<=audio.MAX_CHAPTERS:
-        return 26
-    validated=[]
-    for track in tracks:
-        if not isinstance(track,dict):
-            return 26
-        n=track.get("number")
-        link=track.get("url")
-        if type(n) is not int or not isinstance(link,str):
-            return 26
-        p=urlsplit(link)
-        if (p.scheme!="https" or p.hostname!="api.bookmate.yandex.net" or p.port not in (None,443)
-                or p.username or p.password or p.fragment or not p.path.lower().endswith((".m4a",".mp3"))):
-            return 25
-        validated.append((n,track.get("title",""),link))
-    validated.sort(key=lambda item:item[0])
-    if [n for n,_,_ in validated]!=list(range(1,len(validated)+1)):
-        return 26
+    try:
+        if status=="ready":
+            tracks=book["export"]["chapters"]
+            if not 0<len(tracks)<=audio.MAX_CHAPTERS:
+                return 26
+            validated=[]
+            for track in tracks:
+                if not isinstance(track,dict) or type(track.get("number")) is not int:
+                    return 26
+                if track.get("encrypted") or track.get("drm"):
+                    return 31
+                link=direct_audio_link(track.get("url"))
+                if not link:
+                    return 36
+                validated.append((track["number"],track.get("title",""),link))
+            validated=ordered_files(validated)
+        else:
+            uid=reference(url)
+            playlist=await client.api_get("https://api.bookmate.yandex.net/api/v5/audiobooks/"+uid+"/playlists.json")
+            validated=playlist_files(playlist,audio.MAX_CHAPTERS)
+    except AdapterError as exc:
+        return VALIDATION_EXIT.get(str(exc),25)
     with tempfile.TemporaryDirectory(prefix=".audio-source-",dir=target.parent) as tmp:
         root=Path(tmp)
         chapters=[]
