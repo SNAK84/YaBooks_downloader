@@ -793,3 +793,45 @@ class ServerTests(unittest.TestCase):
                 with self.assertRaisesRegex(engine.ProviderError,code):
                     engine.normalize_epub(path,lambda:None)
                 self.assertEqual(path.read_bytes(),original)
+
+
+    def test_prepare_epub_repairs_cover_and_tags(self):
+        import io,zipfile
+        from PIL import Image
+        from server import prepare_epub, metadata, covers
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"sample.epub"
+            buf=io.BytesIO()
+            Image.new("RGB",(100,150),"blue").save(buf,format="JPEG")
+            jpeg=buf.getvalue()
+            container='<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'
+            opf='<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0"><metadata><dc:identifier>id</dc:identifier><dc:title>Old</dc:title><dc:creator>Author</dc:creator><dc:rights>Original rights</dc:rights><meta name="cover" content="cover_image"/></metadata><manifest><item id="cover_image" href="cover.jpg" media-type="image/jpeg"/><item id="first" href="first.html" media-type="application/xhtml+xml"/><item id="actual" href="actual.jpeg" media-type="image/jpeg"/></manifest><spine><itemref idref="first"/></spine><guide><reference href="cover.jpg" type="cover"/></guide></package>'
+            page=b'<html><head><link href="book.css"></head><body><img src="actual.jpeg"></body></html>'
+            original={"META-INF/container.xml":container.encode(),"OEBPS/content.opf":opf.encode(),"OEBPS/cover.jpg":b"x","OEBPS/first.html":page,"OEBPS/actual.jpeg":jpeg,"extra.json":b"{}"}
+            with zipfile.ZipFile(path,"w") as z:
+                z.writestr("mimetype","application/epub+zip")
+                for name,data in original.items():
+                    z.writestr(name,data)
+            details={"title":"New title","authors":["Author","Coauthor"],"annotation":"Description","genres":["Science fiction"],"publishers":["Publisher"],"language":"ru","series_list":[{"title":"Series","position_label":"2"}]}
+            prepare_epub.prepare(path,details,"https://books.yandex.ru/books/sample123")
+            self.assertEqual(metadata.read_epub(path),{"book_title":"New title","authors":"Author, Coauthor","series":"Series","series_index":"2"})
+            self.assertIsNotNone(covers.extract(path))
+            with zipfile.ZipFile(path) as z:
+                self.assertEqual(z.testzip(),None)
+                self.assertEqual(z.read("OEBPS/cover.jpg"),jpeg)
+                self.assertEqual(z.read("OEBPS/first.html"),page)
+                self.assertEqual(z.read("OEBPS/actual.jpeg"),jpeg)
+                self.assertEqual(z.read("extra.json"),b"{}")
+                md=metadata.xml(z,"OEBPS/content.opf").find(metadata.OPF+"metadata")
+                self.assertEqual(md.findtext(metadata.DC+"rights"),"Original rights")
+                self.assertEqual(md.findtext(metadata.DC+"identifier"),"id")
+                self.assertEqual(md.findtext(metadata.DC+"subject"),"Science fiction")
+            # Reject a damaged cover when the first page contains body text.
+            with zipfile.ZipFile(path,"w") as z:
+                z.writestr("mimetype","application/epub+zip")
+                for name,data in original.items():
+                    z.writestr(name,b'<html><body>Chapter text<img src="actual.jpeg"></body></html>' if name.endswith("first.html") else data)
+            before=path.read_bytes()
+            with self.assertRaisesRegex(prepare_epub.PreparationError,"epub_cover_unreadable"):
+                prepare_epub.prepare(path,details,"https://books.yandex.ru/books/sample123")
+            self.assertEqual(path.read_bytes(),before)

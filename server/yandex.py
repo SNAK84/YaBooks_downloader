@@ -27,6 +27,7 @@ EXIT_ERRORS = {
     11:"archive_limit",12:"yandex_empty_file",13:"file_too_large",
     14:"encrypted_archive_unsupported",15:"yandex_rate_limit",
     16:"epub_missing_container",17:"epub_missing_mimetype",18:"epub_wrong_mimetype",19:"epub_invalid_package",
+    20:"epub_cover_unreadable",21:"epub_preparation_failed",
 }
 VALIDATION_EXIT = {value:code for code,value in EXIT_ERRORS.items()}
 TOKEN_LOCK = threading.RLock()
@@ -207,7 +208,7 @@ def fetch(url, target, check):
 async def export_epub(url, target):
     # Use the existing local client without the interactive 401 handler.
     import httpx
-    from server import engine
+    from server import engine, prepare_epub
     sys.path.insert(0,str(SOURCE))
     from src.downloader import YandexBooksDownloader
     from src.config import URLS
@@ -230,7 +231,7 @@ async def export_epub(url, target):
         client.client.headers.pop("app-user-agent",None)
         client.client.headers["User-Agent"]="YaBooks-Server/2"
         client.client.follow_redirects=False
-        info,_=await client.get_resource_info(uid,"book")
+        info,details=await client.get_resource_info(uid,"book")
         book=info.get("book",info)
         if not isinstance(book,dict) or book.get("can_be_read") is not True:
             return 3
@@ -251,6 +252,7 @@ async def export_epub(url, target):
         if not total:
             return 12
         engine.normalize_epub(target,lambda:None)
+        prepare_epub.prepare(target,details,url)
         return 0
     except httpx.HTTPStatusError as exc:
         if 300<=exc.response.status_code<400:
@@ -258,7 +260,7 @@ async def export_epub(url, target):
         if exc.response.status_code==429:
             return 15
         return 3 if exc.response.status_code in (401,403,404) else 4
-    except engine.ProviderError as exc:
+    except (engine.ProviderError,prepare_epub.PreparationError) as exc:
         return VALIDATION_EXIT.get(str(exc),5)
     except Exception:
         return 4
