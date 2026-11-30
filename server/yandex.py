@@ -15,7 +15,8 @@ import signal
 import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, urljoin
-from server import progress, audio_limits
+from server import progress, audio_limits, resume_cache
+from contextlib import nullcontext
 
 SOURCE = Path("/legacy")
 TOKEN = Path(os.environ.get("YABOOKS_DATA_DIR","/data")) / "secrets" / "yandex" / "token.txt"
@@ -33,7 +34,7 @@ EXIT_ERRORS = {
     22:"invalid_cbz",23:"comic_export_unavailable",24:"comic_export_host_not_allowed",
     25:"audio_export_unavailable",26:"audio_incomplete",27:"audio_processing_failed",28:"audio_invalid_input",29:"audio_duration_mismatch",30:"audio_size_limit",
     31:"audio_access_denied",32:"audio_availability_unknown",33:"yandex_auth_required",34:"yandex_forbidden",35:"yandex_book_not_found",
-    36:"audio_stream_only",37:"audio_file_origin_unsupported",38:"audio_offline_unavailable",39:"audio_file_incomplete",40:"non_public_address",41:"dns_failed",42:"tls_failed",43:"audio_disk_space",44:"audio_chapter_limit",45:"audio_output_limit",46:"audio_source_limit",
+    36:"audio_stream_only",37:"audio_file_origin_unsupported",38:"audio_offline_unavailable",39:"audio_file_incomplete",40:"non_public_address",41:"dns_failed",42:"tls_failed",43:"audio_disk_space",44:"audio_chapter_limit",45:"audio_output_limit",46:"audio_source_limit",47:"audio_cache_unavailable",
 }
 VALIDATION_EXIT = {value:code for code,value in EXIT_ERRORS.items()}
 TOKEN_LOCK = threading.RLock()
@@ -311,11 +312,27 @@ def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off",lim
     if not accepts_format(url,mode):
         raise AdapterError("yandex_invalid_reference")
     is_audio=kind=="audio"
-    with tempfile.TemporaryDirectory(prefix=".yandex-", dir=target.parent) as temp:
+    persistent=None
+    if is_audio:
+        try:
+            persistent,attempt=resume_cache.prepare(target)
+        except (ValueError,OSError):
+            try:
+                resume_cache.cache_path(target)
+            except ValueError:
+                pass
+            else:
+                raise AdapterError("audio_cache_unavailable") from None
+    context=nullcontext(str(attempt)) if persistent is not None else tempfile.TemporaryDirectory(prefix=".yandex-",dir=target.parent)
+    with context as temp:
         out=Path(temp)/("result."+("zip" if mode in ("m4a","mp3") else mode))
+        env=audio_limits.child_env(limits)
+        env.pop(resume_cache.ENV,None)
+        if persistent is not None:
+            env[resume_cache.ENV]=str(persistent/"chapters")
         proc=subprocess.Popen([sys.executable,"-m","server.yandex",url,str(out),mode,quality,str(bitrate),vbr],start_new_session=True,
                               stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL,env=audio_limits.child_env(limits))
+                              stderr=subprocess.DEVNULL,env=env)
         deadline=time.monotonic()+(limits.timeout_minutes*60 if is_audio else 180)
         try:
             while proc.poll() is None:
@@ -344,6 +361,9 @@ def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off",lim
                     proc.wait()
                 except ProcessLookupError:
                     proc.wait()
+            if persistent is not None:
+                import shutil
+                shutil.rmtree(attempt,ignore_errors=True)
 
 
 async def export_epub(url, target, mode=None, report=progress.noop, quality="max", bitrate=0, vbr="off"):
@@ -617,30 +637,73 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
             validated=playlist_files(playlist,limits.chapters,quality)
     except AdapterError as exc:
         return VALIDATION_EXIT.get(str(exc),25)
+    cache_dir=os.environ.get(resume_cache.ENV)
+    try:
+        cache=resume_cache.Cache(cache_dir) if cache_dir else None
+    except OSError:
+        return VALIDATION_EXIT["audio_cache_unavailable"]
     with tempfile.TemporaryDirectory(prefix=".audio-source-",dir=target.parent) as tmp:
         root=Path(tmp)
         chapters=[]
         total=0
-        started=time.monotonic()
         count=len(validated)
+        cached={}
+        token=client.client.headers.get("auth-token")
+        if cache:
+            for n,title,link in validated:
+                ext=Path(urlsplit(link).path).suffix.lower()
+                key=resume_cache.identity(url,quality,token,n,title,link)
+                hit=cache.get(n,ext,key)
+                if hit:
+                    path,size=hit
+                    if size>limits.chapter_bytes:
+                        return VALIDATION_EXIT["audio_chapter_limit"]
+                    total+=size
+                    if total>limits.source_bytes:
+                        return VALIDATION_EXIT["audio_source_limit"]
+                    cached[n]=(path,size)
+        reused=len(cached)
+        network_total=count-reused
+        network_done=0
+        network_bytes=0
+        started=time.monotonic()
+        report("downloading",chapters_done=reused,chapters_total=count,bytes_done=total,reused_chapters=reused,network_done=0,network_total=network_total)
         for n,title,link in validated:
-            path=root/(str(n)+Path(urlsplit(link).path).suffix.lower())
-            report("downloading",chapters_done=len(chapters),chapters_total=count,chapter=n,bytes_done=total,file_bytes=0,rate=int(total/max(.001,time.monotonic()-started)))
-            def on_bytes(size,expected):
-                report("downloading",force=False,chapters_done=len(chapters),chapters_total=count,chapter=n,bytes_done=total+size,file_bytes=size,file_total=expected,rate=int((total+size)/max(.001,time.monotonic()-started)))
+            ext=Path(urlsplit(link).path).suffix.lower()
+            if n in cached:
+                chapters.append((n,title,cached[n][0]))
+                continue
+            key=resume_cache.identity(url,quality,token,n,title,link)
+            try:
+                path=cache.begin(n,ext) if cache else root/(str(n)+ext)
+            except (OSError,ValueError):
+                return VALIDATION_EXIT["audio_cache_unavailable"]
+            def event(size=0,expected=0,force=True):
+                report("downloading",force=force,chapters_done=reused+network_done,chapters_total=count,chapter=n,
+                       bytes_done=total+size,file_bytes=size,file_total=expected,
+                       rate=int((network_bytes+size)/max(.001,time.monotonic()-started)),
+                       reused_chapters=reused,network_done=network_done,network_total=network_total)
+            event()
             remaining=limits.source_bytes-total
             if remaining<=0:
                 return VALIDATION_EXIT["audio_source_limit"]
             try:
-                size=await asyncio.to_thread(fetch_audio_file,link,path,client.client.headers.get("auth-token"),min(limits.chapter_bytes,remaining),on_bytes)
+                size=await asyncio.to_thread(fetch_audio_file,link,path,token,min(limits.chapter_bytes,remaining),lambda size,expected:event(size,expected,False))
+                if cache:
+                    path=cache.commit(n,ext,key,path,size)
             except AdapterError as exc:
                 code=str(exc)
                 if code=="audio_size_limit":
                     code="audio_source_limit" if remaining<=limits.chapter_bytes else "audio_chapter_limit"
                 return VALIDATION_EXIT.get(code,4)
+            except (OSError,ValueError):
+                return VALIDATION_EXIT["audio_cache_unavailable"]
             total+=size
+            network_bytes+=size
+            network_done+=1
             chapters.append((n,title,path))
-            report("downloading",chapters_done=len(chapters),chapters_total=count,bytes_done=total,rate=int(total/max(.001,time.monotonic()-started)))
+            report("downloading",chapters_done=reused+network_done,chapters_total=count,bytes_done=total,
+                   rate=int(network_bytes/max(.001,time.monotonic()-started)),reused_chapters=reused,network_done=network_done,network_total=network_total)
         report("cover",chapters_done=count,chapters_total=count,bytes_done=total)
         cover=None
         cover_url=details.get("cover_url")
