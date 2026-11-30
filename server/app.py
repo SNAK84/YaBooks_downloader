@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from server import auth, queue, engine, opds, metadata, covers
+from server import auth, queue, engine, opds, metadata, covers, profiles
 from server.dashboard import DASHBOARD
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -15,7 +15,7 @@ from pydantic import field_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.7"
+VERSION = "2.0.0-alpha.8"
 SCHEMA_VERSION = 5
 
 
@@ -35,6 +35,7 @@ def initialize(path: Path) -> None:
         auth.migrate(db)
         queue.migrate(db)
         opds.seed_catalogs(db)
+        profiles.seed(db)
         db.execute("PRAGMA user_version = 5")
 
 
@@ -73,6 +74,7 @@ class NewJob(BaseModel):
     title: str = Field(default="", max_length=300)
     format: Literal["epub", "cbz", "m4a", "mp3", "m4b"]
     provider: Literal["pending", "direct"] = "pending"
+    profile_id: str | None = Field(default=None, max_length=40)
 
     @field_validator("source_url")
     @classmethod
@@ -125,7 +127,7 @@ body:has(.workspace)>section{padding:0;border:0}
 .workspace strong,.workspace small{overflow-wrap:anywhere}
 @media(max-width:740px){body:has(.workspace){margin:12px auto;padding:0 12px}.workspace .layout{display:block}.workspace nav{position:static;display:flex;flex-wrap:wrap;margin-bottom:12px}.workspace nav button{flex:1 1 100px;text-align:center}.workspace section,.workspace .panel{padding:12px}.workspace #jobs img{max-width:80px!important}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.7 · UI-001</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.8 · PROFILES-001</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -212,6 +214,13 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     def add_job(request: Request, job: NewJob):
         require(request)
         require_json(request)
+        preset = None
+        if job.profile_id is not None:
+            preset = next((p for p in profiles.load(db_path).items if p.id == job.profile_id), None)
+            if preset is None:
+                raise HTTPException(422, "Unknown profile")
+            if job.provider != "direct" or job.format != preset.format:
+                raise HTTPException(422, "Profile does not match source or format")
         if job.provider != "direct" and urlsplit(job.source_url).query:
             raise HTTPException(422, "URL parameters require direct provider")
         if job.provider == "direct":
@@ -221,7 +230,8 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
                 engine.check_reference(job.source_url, engine.allowed_hosts())
             except engine.ProviderError:
                 raise HTTPException(422, "Direct source not allowed") from None
-        return queue.create(db_path, job.source_url, job.title.strip(), job.format, job.provider)
+        return queue.create(db_path, job.source_url, job.title.strip(), job.format, job.provider,
+                            skip_completed=bool(preset and preset.skip_completed))
 
     @app.get("/api/v1/downloads/{job_id}")
     def job_info(request: Request, job_id: str):
@@ -296,6 +306,17 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
                 skipped += 1
         return {"updated": updated, "skipped": skipped,
                 "next": rows[-1]["id"] if len(rows) == 25 else None}
+
+    @app.get("/api/v1/profiles")
+    def list_profiles(request: Request):
+        require(request)
+        return profiles.load(db_path)
+
+    @app.post("/api/v1/settings/profiles")
+    def set_profiles(request: Request, settings: profiles.Settings):
+        require(request)
+        require_json(request)
+        return profiles.save(db_path, settings)
 
     @app.get("/api/v1/settings/catalogs")
     def get_catalog_settings(request: Request):

@@ -515,3 +515,40 @@ class ServerTests(unittest.TestCase):
                     self.assertIn('id="tab-'+tab+'"',html)
                 self.assertEqual(opds.navigation("author","application/atom+xml","/a","https://example.org/opds")["label"],"Автор")
                 self.assertEqual(opds.navigation("subsection","application/atom+xml","/a","https://example.org/opds","Named")["label"],"Named")
+
+
+    def test_profiles_persist_and_prevent_completed_duplicates(self):
+        from server import queue
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            with TestClient(create_app(path)) as client:
+                db=path/"yabooks.sqlite3"
+                self.assertEqual(client.get("/api/v1/profiles").status_code,401)
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                token=client.cookies.get(COOKIE)
+                initial=client.get("/api/v1/profiles").json()
+                self.assertEqual(initial["default_id"],"epub")
+                self.assertEqual(len(initial["items"]),2)
+                config={"items":[{"id":"custom","name":"Custom EPUB","format":"epub","skip_completed":True}],"default_id":"custom"}
+                self.assertEqual(client.post("/api/v1/settings/profiles",json=config,headers={"sec-fetch-site":"cross-site"}).status_code,403)
+                self.assertEqual(client.post("/api/v1/settings/profiles",json={**config,"default_id":"missing"}).status_code,422)
+                self.assertEqual(client.post("/api/v1/settings/profiles",json=config).status_code,200)
+                url="https://example.org/authorized.epub"
+                job=queue.create(db,url,"Sample","epub","direct")
+                queue.claim(db)
+                queue.finish(db,job["id"],"completed",100)
+                payload={"source_url":url,"format":"epub","provider":"direct","profile_id":"custom"}
+                with patch("server.engine.allowed_hosts",return_value={"example.org"}):
+                    self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,409)
+                    self.assertEqual(client.post("/api/v1/downloads",json={**payload,"format":"cbz"}).status_code,422)
+                    self.assertEqual(client.post("/api/v1/downloads",json={**payload,"profile_id":"missing"}).status_code,422)
+                    config["items"][0]["skip_completed"]=False
+                    self.assertEqual(client.post("/api/v1/settings/profiles",json=config).status_code,200)
+                    self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,201)
+                    self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,409)
+            with TestClient(create_app(path)) as client:
+                client.cookies.set(COOKIE,token)
+                self.assertEqual(client.get("/api/v1/profiles").json(),config)
+                self.assertIn('id="profile"',client.get("/").text)

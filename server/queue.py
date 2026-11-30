@@ -37,11 +37,14 @@ def connect(path):
     return db
 
 
-def create(path, source_url, title, format, provider='pending'):
+def create(path, source_url, title, format, provider='pending', skip_completed=False):
     now = int(time.time())
     job_id = str(uuid4())
     try:
         with closing(connect(path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if skip_completed and db.execute("SELECT 1 FROM jobs WHERE source_url=? AND format=? AND provider=? AND status='completed' LIMIT 1", (source_url,format,provider)).fetchone():
+                raise HTTPException(409, "Completed job already exists")
             db.execute("INSERT INTO jobs(id,source_url,title,format,status,created_at,updated_at,provider) VALUES (?,?,?,?,?,?,?,?)",
                        (job_id, source_url, title, format, "queued", now, now, provider))
             return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
