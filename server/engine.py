@@ -1,0 +1,198 @@
+"""Opt-in HTTPS provider for authorized, unencrypted EPUB/CBZ."""
+import http.client
+import ipaddress
+import logging
+import os
+import socket
+import ssl
+import threading
+import time
+import zipfile
+from pathlib import PurePosixPath
+from urllib.parse import urlsplit
+from server import queue
+
+LOG = logging.getLogger(__name__)
+MAX_BYTES = 100 * 1024 * 1024
+MAX_EXPANDED = 300 * 1024 * 1024
+FORMATS = ("epub", "cbz")
+
+
+class ProviderError(Exception):
+    pass
+
+
+class Interrupted(Exception):
+    pass
+
+
+def allowed_hosts():
+    return frozenset(h.strip().lower() for h in os.environ.get("YABOOKS_DIRECT_HOSTS", "").split(",") if h.strip())
+
+
+def check_reference(url, hosts):
+    try:
+        u = urlsplit(url)
+        if (u.scheme != "https" or not u.hostname or u.hostname not in hosts
+                or u.username or u.password or u.query or u.fragment or u.port not in (None,443)
+                or not u.path.isascii() or any(ord(c)<=32 or ord(c)==127 for c in url)
+                or chr(92) in url):
+            raise ValueError()
+        return u
+    except ValueError:
+        raise ProviderError("source_not_allowed") from None
+
+
+def public_addresses(host):
+    addresses = socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)
+    if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global or ipaddress.ip_address(a[4][0]).is_multicast for a in addresses):
+        raise ProviderError("non_public_address")
+    return addresses
+
+
+class PinnedHTTPS(http.client.HTTPSConnection):
+    def connect(self):
+        # Connect to the checked numeric address; TLS still verifies the hostname.
+        for family, kind, proto, _, address in public_addresses(self.host):
+            raw = socket.socket(family, kind, proto)
+            raw.settimeout(self.timeout)
+            try:
+                raw.connect(address)
+                self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=self.host)
+                return
+            except OSError:
+                raw.close()
+        raise ProviderError("connection_failed")
+
+
+def fetch(url, target, hosts, check):
+    u = check_reference(url, hosts)
+    conn = PinnedHTTPS(u.hostname, timeout=10)
+    total = 0
+    deadline = time.monotonic() + 180
+    try:
+        conn.request("GET",u.path or "/",headers={"Accept-Encoding":"identity","User-Agent":"YaBooks-Direct/1"})
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise ProviderError("http_status_"+str(response.status))
+            if response.getheader("Content-Encoding","identity").lower() != "identity":
+                raise ProviderError("unsupported_encoding")
+            length = response.getheader("Content-Length")
+            expected = int(length) if length is not None else None
+            if expected is not None and not 0 < expected <= MAX_BYTES:
+                raise ProviderError("size_limit")
+            with target.open("xb") as out:
+                while True:
+                    check()
+                    if time.monotonic() > deadline:
+                        raise ProviderError("timeout")
+                    chunk = response.read1(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_BYTES:
+                        raise ProviderError("size_limit")
+                    out.write(chunk)
+                if not total or (expected is not None and expected != total):
+                    raise ProviderError("incomplete_file")
+                out.flush()
+                os.fsync(out.fileno())
+    finally:
+        conn.close()
+    return total
+
+
+def validate(path, fmt, check):
+    try:
+        with zipfile.ZipFile(path) as z:
+            entries = z.infolist()
+            names = set()
+            if not entries or len(entries)>5000 or sum(i.file_size for i in entries)>MAX_EXPANDED:
+                raise ProviderError("archive_limit")
+            for i in entries:
+                p = PurePosixPath(i.filename)
+                if (p.is_absolute() or ".." in p.parts or chr(92) in i.filename
+                        or ":" in i.filename or i.flag_bits & 1 or i.filename in names):
+                    raise ProviderError("unsafe_archive")
+                names.add(i.filename)
+            if fmt == "epub":
+                if ("mimetype" not in names or "META-INF/container.xml" not in names
+                        or z.getinfo("mimetype").file_size != 20
+                        or z.read("mimetype") != b"application/epub+zip"):
+                    raise ProviderError("invalid_epub")
+                if "META-INF/encryption.xml" in names:
+                    raise ProviderError("encrypted_epub_unsupported")
+            elif fmt == "cbz" and not any(n.lower().endswith((".jpg",".jpeg",".png",".webp",".gif")) for n in names):
+                raise ProviderError("invalid_cbz")
+            for i in entries:
+                check()
+                if not i.is_dir():
+                    with z.open(i) as f:
+                        while f.read(65536):
+                            check()
+    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, OSError):
+        raise ProviderError("invalid_archive") from None
+
+
+class Worker:
+    def __init__(self, db_path, hosts, fetcher=fetch):
+        self.db = db_path
+        self.hosts = hosts
+        self.fetcher = fetcher
+        self.results = db_path.parent / "results"
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+
+    def start(self):
+        self.results.mkdir(mode=0o700,exist_ok=True)
+        queue.recover(self.db)
+        if self.hosts:
+            self.thread.start()
+
+    def close(self):
+        self.stop.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout=12)
+
+    def loop(self):
+        while not self.stop.is_set():
+            try:
+                if not self.run_once():
+                    self.stop.wait(1)
+            except Exception:
+                LOG.exception("Queue worker failure")
+                self.stop.wait(3)
+
+    def run_once(self):
+        job = queue.claim(self.db)
+        if not job:
+            return False
+        jid = job["id"]
+        part = self.results / (jid+".part")
+        final = self.results / (jid+"."+job["format"])
+
+        def check():
+            if self.stop.is_set() or queue.get(self.db,jid)["status"]!="running":
+                raise Interrupted()
+
+        try:
+            part.unlink(missing_ok=True)
+            final.unlink(missing_ok=True)
+            check_reference(job["source_url"],self.hosts)
+            if job["format"] not in FORMATS:
+                raise ProviderError("unsupported_format")
+            size = self.fetcher(job["source_url"],part,self.hosts,check)
+            validate(part,job["format"],check)
+            check()
+            os.replace(part,final)
+            queue.finish(self.db,jid,"completed",size)
+        except Interrupted:
+            queue.finish(self.db,jid,"queued")
+        except ProviderError as exc:
+            queue.finish(self.db,jid,"failed",error=str(exc))
+        except Exception:
+            LOG.exception("Direct job failed")
+            queue.finish(self.db,jid,"failed",error="transfer_failed")
+        finally:
+            part.unlink(missing_ok=True)
+        return True

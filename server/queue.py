@@ -8,13 +8,23 @@ from fastapi import HTTPException
 
 
 def migrate(db):
+    cols = {r[1] for r in db.execute("PRAGMA table_info(jobs)")}
+    legacy = bool(cols) and "provider" not in cols
+    if legacy:
+        db.execute("DROP INDEX IF EXISTS jobs_active_unique")
+        db.execute("ALTER TABLE jobs RENAME TO jobs_legacy")
     db.execute("""CREATE TABLE IF NOT EXISTS jobs (
         id TEXT PRIMARY KEY, source_url TEXT NOT NULL, title TEXT NOT NULL,
         format TEXT NOT NULL CHECK(format IN ('epub','cbz','m4a','mp3','m4b')),
-        status TEXT NOT NULL CHECK(status IN ('queued','paused','canceled')),
-        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        status TEXT NOT NULL CHECK(status IN ('queued','paused','canceled','running','completed','failed')),
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        provider TEXT NOT NULL DEFAULT 'pending' CHECK(provider IN ('pending','direct')),
+        size_bytes INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT ''
     )""")
-    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS jobs_active_unique ON jobs(source_url, format) WHERE status IN ('queued','paused')")
+    if legacy:
+        db.execute("INSERT INTO jobs(id,source_url,title,format,status,created_at,updated_at) SELECT id,source_url,title,format,status,created_at,updated_at FROM jobs_legacy")
+        db.execute("DROP TABLE jobs_legacy")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS jobs_active_unique ON jobs(source_url,format) WHERE status IN ('queued','paused','running')")
 
 
 def connect(path):
@@ -23,13 +33,13 @@ def connect(path):
     return db
 
 
-def create(path, source_url, title, format):
+def create(path, source_url, title, format, provider='pending'):
     now = int(time.time())
     job_id = str(uuid4())
     try:
         with closing(connect(path)) as db, db:
-            db.execute("INSERT INTO jobs VALUES (?,?,?,?,?,?,?)",
-                       (job_id, source_url, title, format, "queued", now, now))
+            db.execute("INSERT INTO jobs(id,source_url,title,format,status,created_at,updated_at,provider) VALUES (?,?,?,?,?,?,?,?)",
+                       (job_id, source_url, title, format, "queued", now, now, provider))
             return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
     except sqlite3.IntegrityError:
         raise HTTPException(409, "Active job already exists") from None
@@ -53,7 +63,7 @@ def get(path, job_id):
 
 
 def transition(path, job_id, action):
-    transitions = {"pause": ("queued", "paused"), "resume": ("paused", "queued"), "cancel": (None, "canceled")}
+    transitions = {"pause": ("queued", "paused"), "resume": ("paused", "queued"), "cancel": (None, "canceled"), "retry": ("failed", "queued")}
     before, after = transitions[action]
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -62,7 +72,30 @@ def transition(path, job_id, action):
             raise HTTPException(404, "Job not found")
         if row["status"] == after:
             return dict(row)
-        if row["status"] == "canceled" or (before and row["status"] != before):
+        if row["status"] in ("canceled", "running", "completed") or (before and row["status"] != before):
             raise HTTPException(409, "Invalid job transition")
-        db.execute("UPDATE jobs SET status=?, updated_at=? WHERE id=?", (after, int(time.time()), job_id))
+        try:
+            db.execute("UPDATE jobs SET status=?,updated_at=?,error='' WHERE id=?", (after,int(time.time()),job_id))
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, "Active job already exists") from None
         return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+
+
+def recover(path):
+    with closing(connect(path)) as db, db:
+        db.execute("UPDATE jobs SET status='queued', updated_at=? WHERE status='running'", (int(time.time()),))
+
+
+def claim(path):
+    with closing(connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM jobs WHERE status='queued' AND provider='direct' ORDER BY created_at,rowid LIMIT 1").fetchone()
+        if not row:
+            return None
+        db.execute("UPDATE jobs SET status='running',updated_at=? WHERE id=?", (int(time.time()),row["id"]))
+        return dict(row)
+
+
+def finish(path, job_id, status, size=0, error=""):
+    with closing(connect(path)) as db, db:
+        db.execute("UPDATE jobs SET status=?,size_bytes=?,error=?,updated_at=? WHERE id=? AND status='running'", (status,size,error,int(time.time()),job_id))

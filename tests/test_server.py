@@ -113,3 +113,59 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,201)
                 self.assertEqual(client.get("/api/v1/downloads?limit=1").json()["total"],2)
                 self.assertIn("Тестовая очередь",client.get("/").text)
+
+
+    def test_direct_disabled_and_pending_not_claimed(self):
+        from server import queue
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            with TestClient(create_app(path)) as client:
+                set_password(path / "yabooks.sqlite3", PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                payload={"source_url":"https://example.org/a.epub","format":"epub","provider":"direct"}
+                self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,422)
+                self.assertEqual(client.post("/api/v1/downloads",json={**payload,"provider":"pending"}).status_code,201)
+                self.assertIsNone(queue.claim(path / "yabooks.sqlite3"))
+
+    def test_direct_worker_and_validation(self):
+        import zipfile
+        from server import engine, queue
+        from server.app import initialize
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"yabooks.sqlite3"
+            initialize(path)
+            def fake(url,target,hosts,check):
+                check()
+                with zipfile.ZipFile(target,"w") as z:
+                    z.writestr("mimetype","application/epub+zip")
+                    z.writestr("META-INF/container.xml","<container/>")
+                return target.stat().st_size
+            worker=engine.Worker(path,{"example.org"},fake)
+            worker.results.mkdir()
+            job=queue.create(path,"https://example.org/a.epub","","epub","direct")
+            self.assertTrue(worker.run_once())
+            self.assertEqual(queue.get(path,job["id"])["status"],"completed")
+            self.assertTrue((worker.results/(job["id"]+".epub")).is_file())
+            bad=queue.create(path,"https://wrong.example/a.epub","","epub","direct")
+            self.assertTrue(worker.run_once())
+            self.assertEqual(queue.get(path,bad["id"])["status"],"failed")
+            with self.assertRaises(engine.ProviderError):
+                engine.public_addresses("127.0.0.1")
+            badzip=worker.results/"bad.zip"
+            with zipfile.ZipFile(badzip,"w") as z:
+                z.writestr("../escape.jpg",b"bad")
+            with self.assertRaises(engine.ProviderError):
+                engine.validate(badzip,"cbz",lambda:None)
+
+    def test_migrate_queue_v3(self):
+        from server.app import initialize
+        from server import queue
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"yabooks.sqlite3"
+            with sqlite3.connect(p) as db:
+                db.execute("CREATE TABLE jobs(id TEXT PRIMARY KEY,source_url TEXT,title TEXT,format TEXT,status TEXT,created_at INTEGER,updated_at INTEGER)")
+                db.execute("INSERT INTO jobs VALUES ('old','https://example.org/a','Title','epub','paused',1,1)")
+                db.execute("PRAGMA user_version=3")
+            initialize(p)
+            self.assertEqual(queue.get(p,"old")["provider"],"pending")
+            self.assertEqual(queue.get(p,"old")["status"],"paused")

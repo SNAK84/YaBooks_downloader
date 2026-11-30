@@ -7,16 +7,16 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from server import auth, queue
+from server import auth, queue, engine
 from server.dashboard import DASHBOARD
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 from pydantic import field_validator
 from fastapi import Query
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.3"
-SCHEMA_VERSION = 3
+VERSION = "2.0.0-alpha.4"
+SCHEMA_VERSION = 4
 
 
 def connect(path: Path):
@@ -26,14 +26,15 @@ def connect(path: Path):
 def initialize(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1, 2, SCHEMA_VERSION):
+        if version not in (0, 1, 2, 3, SCHEMA_VERSION):
             raise RuntimeError("Unsupported database schema")
         db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", ("instance_id", str(uuid4())))
         auth.migrate(db)
         queue.migrate(db)
-        db.execute("PRAGMA user_version = 3")
+        db.execute("PRAGMA user_version = 4")
 
 
 def readiness(path: Path) -> bool:
@@ -59,6 +60,7 @@ class NewJob(BaseModel):
     source_url: str = Field(min_length=1, max_length=2048)
     title: str = Field(default="", max_length=300)
     format: Literal["epub", "cbz", "m4a", "mp3", "m4b"]
+    provider: Literal["pending", "direct"] = "pending"
 
     @field_validator("source_url")
     @classmethod
@@ -79,7 +81,7 @@ def page(body):
     return HTMLResponse("""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>YaBooks Downloader</title>
 <style>:root{color-scheme:light dark;font-family:system-ui}body{max-width:720px;margin:48px auto;padding:0 20px}section{border:1px solid #8886;border-radius:12px;padding:24px}label{display:block;margin:12px 0 4px}input,button{font:inherit;padding:9px;border-radius:6px;border:1px solid #888}button{cursor:pointer;margin-top:12px}small{opacity:.7}</style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.3 · QUEUE-001</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.4 · ENGINE-001</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -89,7 +91,12 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         initialize(db_path)
-        yield
+        worker = engine.Worker(db_path, engine.allowed_hosts())
+        worker.start()
+        try:
+            yield
+        finally:
+            worker.close()
 
     app = FastAPI(title="YaBooks Downloader", version=VERSION, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
@@ -124,7 +131,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     def info(request: Request):
         require(request)
         return {"name": "YaBooks Downloader", "version": VERSION,
-                "features": {"downloads": False, "queue": True, "authentication": True, "bookorbit": False}}
+                "features": {"downloads": bool(engine.allowed_hosts()), "queue": True, "authentication": True, "bookorbit": False}}
 
     @app.post("/api/v1/auth/login")
     def login(request: Request, credentials: Credentials):
@@ -152,7 +159,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         return response
 
     @app.get("/api/v1/downloads")
-    def jobs(request: Request, status: Literal["queued", "paused", "canceled"] | None = None,
+    def jobs(request: Request, status: Literal["queued", "paused", "canceled", "running", "completed", "failed"] | None = None,
              limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0)):
         require(request)
         return queue.list_jobs(db_path, status, limit, offset)
@@ -161,7 +168,14 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     def add_job(request: Request, job: NewJob):
         require(request)
         require_json(request)
-        return queue.create(db_path, job.source_url, job.title.strip(), job.format)
+        if job.provider == "direct":
+            if job.format not in engine.FORMATS:
+                raise HTTPException(422, "Direct provider supports EPUB and CBZ only")
+            try:
+                engine.check_reference(job.source_url, engine.allowed_hosts())
+            except engine.ProviderError:
+                raise HTTPException(422, "Direct source not allowed") from None
+        return queue.create(db_path, job.source_url, job.title.strip(), job.format, job.provider)
 
     @app.get("/api/v1/downloads/{job_id}")
     def job_info(request: Request, job_id: str):
@@ -169,10 +183,27 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         return queue.get(db_path, job_id)
 
     @app.post("/api/v1/downloads/{job_id}/{action}")
-    def change_job(request: Request, job_id: str, action: Literal["pause", "resume", "cancel"]):
+    def change_job(request: Request, job_id: str, action: Literal["pause", "resume", "cancel", "retry"]):
         require(request)
         require_json(request)
         return queue.transition(db_path, job_id, action)
+
+    @app.get("/api/v1/providers")
+    def providers(request: Request):
+        require(request)
+        return {"direct": {"enabled": bool(engine.allowed_hosts()), "hosts": sorted(engine.allowed_hosts()), "formats": list(engine.FORMATS)}}
+
+    @app.get("/api/v1/downloads/{job_id}/file")
+    def result_file(request: Request, job_id: str):
+        require(request)
+        job = queue.get(db_path, job_id)
+        if job["status"] != "completed":
+            raise HTTPException(409, "File not ready")
+        name = job["id"] + "." + job["format"]
+        path = db_path.parent / "results" / name
+        if not path.is_file():
+            raise HTTPException(404, "File missing")
+        return FileResponse(path, media_type="application/octet-stream", filename=name)
 
     @app.get("/login", include_in_schema=False)
     def login_page(request: Request):
