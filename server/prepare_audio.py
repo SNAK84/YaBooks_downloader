@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 import warnings
 import zipfile
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
 from PIL import Image, ImageOps
 from server import metadata, audio_limits, resume_cache
@@ -137,6 +139,20 @@ def stream_stats(streams):
             "duration_seconds":round(seconds,2)}
 
 
+def effective_workers(limits,path,count):
+    # Respect the process CPU affinity and avoid allocating too many concurrent
+    # temporary outputs. A conservative per-worker disk budget is the full
+    # configured output limit (twice for a possible copy instead of a hardlink).
+    try:
+        cpus=len(os.sched_getaffinity(0))
+    except (AttributeError,OSError):
+        cpus=os.cpu_count() or 1
+    workers=max(1,min(limits.processing_workers,cpus,count))
+    while workers>1 and not audio_limits.has_space(path,limits,workers*2*(limits.output_bytes+1024**2)):
+        workers-=1
+    return workers
+
+
 def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:None,bitrate=0,vbr="off",limits=None):
     """chapters: ordered (number, title, local path). No network access."""
     limits=limits or audio_limits.current()
@@ -174,13 +190,17 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
         input_streams=[]
         output_streams=[]
         width=max(2,len(str(len(chapters))))
-        # For M4B use homogeneous AAC chapters and concatenate without another encoding.
-        for number,title,path in chapters:
+        workers=effective_workers(limits,root,len(chapters))
+        budget_lock=threading.Lock()
+        # Each chapter uses its own files and cache marker. Only the aggregate
+        # output budget is shared. Reporting and final ordering stay on the
+        # coordinator thread.
+        def process_chapter(chapter):
+            nonlocal output_bytes
+            number,title,path=chapter
             if not audio_limits.has_space(root,limits):
                 raise AudioError("audio_disk_space")
-            report("processing",chapters_done=len(outputs),chapters_total=len(chapters),chapter=number)
             stream,duration,_=probe(path)
-            input_streams.append((stream,duration))
             ext="m4a" if mode=="m4b" else mode
             out=root/f"{number:0{width}d}.{ext}"
             cmd=["ffmpeg","-nostdin","-v","error","-y","-protocol_whitelist","file,pipe","-i",str(path)]
@@ -189,7 +209,12 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
             cmd+=["-map","0:a:0","-map_metadata","-1","-map_chapters","-1"]
             if jpg and mode!="m4b":
                 cmd+=["-map","1:v:0","-c:v","copy","-disposition:v:0","attached_pic"]
-            cmd+=encoding_args(mode,stream["codec_name"],bitrate,vbr)
+            encoding=encoding_args(mode,stream["codec_name"],bitrate,vbr)
+            cmd+=encoding
+            if workers>1:
+                if "copy" not in encoding:
+                    cmd+=["-threads:a","1"]
+                cmd+=["-fs",str(limits.output_bytes)]
             cmd+=args_tags(tags,text(title) or f"Глава {number}",f"{number}/{len(chapters)}")
             hit=None
             if cache:
@@ -217,17 +242,22 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
                 result_stream,actual,_=probe(out)
                 if abs(actual-duration)>1.0:
                     raise AudioError("audio_duration_mismatch")
-                if out.stat().st_size+output_bytes>limits.output_bytes:
-                    raise AudioError("audio_output_limit")
+                size=out.stat().st_size
+                with budget_lock:
+                    if size+output_bytes>limits.output_bytes:
+                        raise AudioError("audio_output_limit")
+                    output_bytes+=size
                 if cache:
-                    saved=cache.commit(number,"."+ext,key,out,out.stat().st_size)
+                    saved=cache.commit(number,"."+ext,key,out,size)
                 else:
                     saved=out
             else:
                 saved=hit[0]
-            output_bytes+=saved.stat().st_size
-            if output_bytes>limits.output_bytes:
-                raise AudioError("audio_output_limit")
+                with budget_lock:
+                    size=saved.stat().st_size
+                    if size+output_bytes>limits.output_bytes:
+                        raise AudioError("audio_output_limit")
+                    output_bytes+=size
             if saved!=out:
                 try:
                     os.link(saved,out)
@@ -237,10 +267,56 @@ def render(chapters,details,source,mode,target,cover=None,report=lambda *a,**kw:
                     shutil.copyfile(saved,out)
             if not audio_limits.has_space(root,limits):
                 raise AudioError("audio_disk_space")
-            durations.append(actual)
-            output_streams.append((result_stream,actual))
+            return number,out,(stream,duration),(result_stream,actual),bool(hit)
+
+        completed={}
+        reused=0
+        def emit(chapter=None):
+            fields={"chapters_done":len(completed),"chapters_total":len(chapters),
+                    "processing_workers":workers,"reused_chapters":reused}
+            if chapter is not None:
+                fields["chapter"]=chapter
+            report("processing",**fields)
+
+        def collect(result):
+            nonlocal reused
+            number,out,source_stream,result_stream,hit=result
+            completed[number]=(out,source_stream,result_stream)
+            reused+=int(hit)
+            emit()
+
+        if workers==1:
+            for chapter in chapters:
+                emit(chapter[0])
+                collect(process_chapter(chapter))
+        else:
+            emit()
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                remaining=iter(chapters)
+                pending=set()
+                def submit_one():
+                    chapter=next(remaining,None)
+                    if chapter is not None:
+                        pending.add(pool.submit(process_chapter,chapter))
+                for _ in range(workers):
+                    submit_one()
+                try:
+                    while pending:
+                        finished,pending=wait(pending,return_when=FIRST_COMPLETED)
+                        for future in finished:
+                            collect(future.result())
+                        for _ in finished:
+                            submit_one()
+                except BaseException:
+                    for future in pending:
+                        future.cancel()
+                    raise
+        for number in sorted(completed):
+            out,source_stream,result_stream=completed[number]
             outputs.append(out)
-            report("processing",chapters_done=len(outputs),chapters_total=len(chapters))
+            input_streams.append(source_stream)
+            output_streams.append(result_stream)
+            durations.append(result_stream[1])
         report("packaging",chapters_done=len(outputs),chapters_total=len(chapters))
         if not audio_limits.has_space(root,limits,output_bytes+(len(outputs)+2)*4096+8*1024**2):
             raise AudioError("audio_disk_space")

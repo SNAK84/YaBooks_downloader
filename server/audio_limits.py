@@ -16,6 +16,7 @@ class AudioLimits(BaseModel):
     chapters:int=Field(default=2000,ge=1,le=10000,strict=True)
     timeout_minutes:int=Field(default=720,ge=5,le=4320,strict=True)
     reserve_mib:int=Field(default=1024,ge=256,le=1048576,strict=True)
+    processing_workers:int=Field(default=1,ge=1,le=8,strict=True)
 
     @property
     def source_bytes(self): return self.source_mib*MIB

@@ -1550,10 +1550,12 @@ class ServerTests(unittest.TestCase):
                 client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
                 values=client.get(endpoint).json()
                 self.assertEqual(values["source_mib"],16384)
-                updated={**values,"source_mib":32768,"output_mib":8192,"timeout_minutes":1440}
+                self.assertEqual(values["processing_workers"],1)
+                updated={**values,"source_mib":32768,"output_mib":8192,"timeout_minutes":1440,"processing_workers":4}
                 self.assertEqual(client.post(endpoint,json=updated).json(),updated)
                 self.assertEqual(audio_limits.load(root/"yabooks.sqlite3").output_bytes,8192*1024**2)
                 self.assertEqual(client.post(endpoint,json={**updated,"source_mib":0}).status_code,422)
+                self.assertEqual(client.post(endpoint,json={**updated,"processing_workers":9}).status_code,422)
                 self.assertEqual(client.post(endpoint,json=updated,headers={"sec-fetch-site":"cross-site"}).status_code,403)
                 self.assertEqual(client.get(endpoint).json(),updated)
 
@@ -1746,6 +1748,46 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn("summary.textContent='Подробнее и действия'",DASHBOARD)
         self.assertIn("del.className='danger';actions.append(del)",DASHBOARD)
         self.assertIn("Удалить локальный скачанный файл и запись истории?",DASHBOARD)
+
+    def test_parallel_audio_chapters_order_and_resume(self):
+        from unittest.mock import patch
+        from threading import Barrier, Lock
+        from server import prepare_audio as audio, audio_limits, resume_cache
+        import zipfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            cache=root/"rendered"
+            cache.mkdir(mode=0o700)
+            source=root/"source.m4a"
+            audio.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","sine=frequency=440:duration=1","-c:a","aac",str(source)])
+            chapters=[(n,str(n),source) for n in (1,2,3,4)]
+            limits=audio_limits.AudioLimits(processing_workers=2)
+            barrier=Barrier(2)
+            lock=Lock()
+            calls=[]
+            original=audio.run
+            def wrapped(args,*a,**kw):
+                if args[0]=="ffmpeg":
+                    with lock:
+                        calls.append(args)
+                    barrier.wait(timeout=15)
+                return original(args,*a,**kw)
+            events=[]
+            with patch.dict("os.environ",{resume_cache.RENDER_ENV:str(cache)}),patch.object(audio,"effective_workers",return_value=2):
+                with patch.object(audio,"run",side_effect=wrapped):
+                    result=audio.render(chapters,{},"","m4a",root/"parallel.zip",vbr="balanced",limits=limits,report=lambda stage,**fields:events.append((stage,fields)))
+                self.assertEqual(len(calls),4)
+                self.assertTrue(all("-threads:a" in cmd for cmd in calls))
+                with zipfile.ZipFile(root/"parallel.zip") as z:
+                    self.assertEqual([n for n in z.namelist() if n.endswith(".m4a")],["01.m4a","02.m4a","03.m4a","04.m4a"])
+                self.assertEqual(result["chapters"],4)
+                with patch.object(audio,"run",wraps=audio.run) as run:
+                    audio.render(chapters,{},"","m4a",root/"resumed.zip",vbr="balanced",limits=limits)
+                    self.assertFalse(any(c.args[0][0]=="ffmpeg" for c in run.call_args_list))
+                self.assertTrue(any(f.get("processing_workers")==2 for _,f in events))
+                self.assertEqual([f["chapters_done"] for s,f in events if s=="processing"],[0,1,2,3,4])
+            with patch.object(audio_limits,"has_space",return_value=False):
+                self.assertEqual(audio.effective_workers(limits,root,4),1)
 
     def test_audio_result_persistence_and_real_measurements(self):
         from server import prepare_audio as audio,queue,progress
