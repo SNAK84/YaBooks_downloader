@@ -157,7 +157,7 @@ def acquisition(rel, media, href, base, hosts):
         return None
 
 
-def navigation(rel, media, href, base):
+def navigation(rel, media, href, base, title=None):
     if isinstance(rel,str):
         rel=rel.split()
     if not isinstance(rel,list) or not isinstance(media,str) or not isinstance(href,str):
@@ -171,7 +171,14 @@ def navigation(rel, media, href, base):
         url=urljoin(base,href)
         if catalog_url(url).hostname!=catalog_url(base).hostname:
             return None
-        return {"url":url,"rel":"next" if "next" in rel else "previous" if "previous" in rel or "prev" in rel else "section"}
+        result = {"url":url,"rel":"next" if "next" in rel else "previous" if "previous" in rel or "prev" in rel else "section"}
+        if plain(title):
+            result["label"] = plain(title, 100)
+        elif any(isinstance(x,str) and (x=="author" or x.endswith("/author")) for x in rel):
+            result["label"] = "Автор"
+        elif any(isinstance(x,str) and (x=="series" or x.endswith("/series")) for x in rel):
+            result["label"] = "Серия"
+        return result
     except (ValueError,engine.ProviderError):
         return None
 
@@ -208,7 +215,7 @@ def parse_feed(data, base, hosts):
         items=[]
         for e in entries[:MAX_ITEMS]:
             links=[acquisition(l.get("rel"),l.get("type"),l.get("href"),base,hosts) for l in e.findall(ATOM+"link")]
-            nav=[navigation(l.get("rel",""),l.get("type",""),l.get("href"),base) for l in e.findall(ATOM+"link")]
+            nav=[navigation(l.get("rel",""),l.get("type",""),l.get("href"),base,l.get("title")) for l in e.findall(ATOM+"link")]
             names=[plain(a.findtext(ATOM+"name")) for a in e.findall(ATOM+"author")]
             items.append({"title":plain(e.findtext(ATOM+"title")) or "Без названия","authors":", ".join(filter(None,names))[:500],"description":plain(e.findtext(ATOM+"summary"),1000),"files":[l for l in links if l],"navigation":[n for n in nav if n]})
         pages=[navigation(l.get("rel",""),l.get("type","application/atom+xml"),l.get("href"),base) for l in root.findall(ATOM+"link")]

@@ -490,3 +490,28 @@ class ServerTests(unittest.TestCase):
                 with zipfile.ZipFile(bad,"w") as z:
                     z.writestr("META-INF/container.xml", "<container/>")
                 self.assertIsNone(covers.extract(bad))
+
+
+    def test_ui_tabs_and_job_scopes(self):
+        from server import queue, opds
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            with TestClient(create_app(path)) as client:
+                db=path/"yabooks.sqlite3"
+                first=queue.create(db,"https://example.org/a.epub","Active","epub")
+                second=queue.create(db,"https://example.org/b.epub","Canceled","epub")
+                queue.transition(db,second["id"],"cancel")
+                self.assertEqual(client.get("/api/v1/downloads?scope=history").status_code,401)
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                self.assertEqual(client.get("/api/v1/downloads?scope=active").json()["total"],1)
+                self.assertEqual(client.get("/api/v1/downloads?scope=history").json()["items"][0]["id"],second["id"])
+                self.assertEqual(client.get("/api/v1/downloads?scope=history&status=queued").json()["total"],0)
+                self.assertEqual(client.get("/api/v1/downloads").json()["total"],2)
+                self.assertEqual(client.get("/api/v1/downloads?scope=invalid").status_code,422)
+                html=client.get("/").text
+                for tab in ("search","downloads","history","settings"):
+                    self.assertIn('data-tab="'+tab+'"',html)
+                    self.assertIn('id="tab-'+tab+'"',html)
+                self.assertEqual(opds.navigation("author","application/atom+xml","/a","https://example.org/opds")["label"],"Автор")
+                self.assertEqual(opds.navigation("subsection","application/atom+xml","/a","https://example.org/opds","Named")["label"],"Named")

@@ -49,9 +49,17 @@ def create(path, source_url, title, format, provider='pending'):
         raise HTTPException(409, "Active job already exists") from None
 
 
-def list_jobs(path, status, limit, offset):
-    where = " WHERE status=?" if status else ""
-    args = (status,) if status else ()
+def list_jobs(path, status, limit, offset, scope="all"):
+    conditions = []
+    args = ()
+    if status:
+        conditions.append("status=?")
+        args = (status,)
+    if scope == "active":
+        conditions.append("status IN ('queued','running','paused')")
+    elif scope == "history":
+        conditions.append("status IN ('completed','failed','canceled')")
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
     with closing(connect(path)) as db:
         total = db.execute("SELECT count(*) FROM jobs" + where, args).fetchone()[0]
         rows = db.execute("SELECT * FROM jobs" + where + " ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?", args + (limit, offset)).fetchall()

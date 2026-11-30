@@ -20,6 +20,10 @@ jobs:
           python-version: '3.13'
       - run: python -m pip install -r requirements-server-test.txt
       - run: python -m unittest discover -s tests -p test_server.py -v
+      - name: Check dashboard JavaScript syntax
+        run: |
+          python -c 'from server.dashboard import DASHBOARD; from pathlib import Path; Path("/tmp/yabooks-dashboard.js").write_text(DASHBOARD.split("<script>",1)[1].split("</script>",1)[0],encoding="utf-8")'
+          node --check /tmp/yabooks-dashboard.js
       - run: docker build -t yabooks-ci .
       - name: Smoke test container
         run: |
@@ -36,13 +40,13 @@ jobs:
       - name: Export tested image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
         run: |
-          docker tag yabooks-ci ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.6.1
-          docker save ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.6.1 | gzip -1 > yabooks-alpha6-1-amd64.tar.gz
+          docker tag yabooks-ci ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.7
+          docker save ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.7 | gzip -1 > yabooks-alpha7-amd64.tar.gz
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
         with:
-          name: yabooks-alpha6-1-amd64
-          path: yabooks-alpha6-1-amd64.tar.gz
+          name: yabooks-alpha7-amd64
+          path: yabooks-alpha7-amd64.tar.gz
           retention-days: 14
       - name: Publish tested image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
@@ -50,5 +54,5 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.6.1
+          docker push ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.7
           docker logout ghcr.io

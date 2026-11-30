@@ -15,7 +15,7 @@ from pydantic import field_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.6.1"
+VERSION = "2.0.0-alpha.7"
 SCHEMA_VERSION = 5
 
 
@@ -94,8 +94,38 @@ class NewJob(BaseModel):
 def page(body):
     return HTMLResponse("""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>YaBooks Downloader</title>
-<style>:root{color-scheme:light dark;font-family:system-ui}body{max-width:720px;margin:48px auto;padding:0 20px}section{border:1px solid #8886;border-radius:12px;padding:24px}label{display:block;margin:12px 0 4px}input,button{font:inherit;padding:9px;border-radius:6px;border:1px solid #888}button{cursor:pointer;margin-top:12px}small{opacity:.7}</style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.6.1 · COVER-001</small><section>""" + body + "</section></body></html>")
+<style>:root{color-scheme:light dark;font-family:system-ui}body{max-width:720px;margin:48px auto;padding:0 20px}section{border:1px solid #8886;border-radius:12px;padding:24px}label{display:block;margin:12px 0 4px}input,button{font:inherit;padding:9px;border-radius:6px;border:1px solid #888}button{cursor:pointer;margin-top:12px}small{opacity:.7}
+body:has(.workspace){max-width:1280px;margin:24px auto}
+body:has(.workspace)>section{padding:0;border:0}
+.workspace{--line:#8885;--panel:light-dark(#fff,#20242c);--muted:light-dark(#eef1f6,#191c22);--accent:light-dark(#1855ac,#91baff)}
+.workspace [hidden]{display:none!important}
+.workspace .toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.workspace .layout{display:grid;grid-template-columns:190px minmax(0,1fr);gap:20px;align-items:start}
+.workspace nav{display:grid;gap:6px;position:sticky;top:16px}
+.workspace button,.workspace select,.workspace input{font:inherit;border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--panel);color:inherit;max-width:100%;box-sizing:border-box}
+.workspace button{margin:4px 5px 4px 0;cursor:pointer}
+.workspace button:hover:not(:disabled){border-color:var(--accent)}
+.workspace button:disabled{opacity:.45;cursor:default}
+.workspace nav button{text-align:left;margin:0}
+.workspace nav button[aria-current="page"],.workspace .primary{background:var(--accent);color:light-dark(white,#111827);border-color:transparent}
+.workspace section,.workspace .panel{background:var(--panel);padding:18px;border:1px solid var(--line);border-radius:12px;margin:10px 0;min-width:0}
+.workspace h2,.workspace h3{margin:0 0 12px}
+.workspace p{margin:10px 0;overflow-wrap:anywhere}
+.workspace #books{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px}
+.workspace #books section{margin:0}
+.workspace #jobs section{display:flow-root}
+.workspace #jobs img{float:left;margin:0 16px 10px 0!important}
+.workspace .status{display:inline-block;background:var(--muted);border-radius:6px;padding:5px 9px}
+.workspace .status[data-state="completed"]{color:light-dark(#166534,#86efac)}
+.workspace .status[data-state="failed"]{color:light-dark(#b91c1c,#fca5a5)}
+.workspace .status[data-state="running"]{color:var(--accent)}
+.workspace #msg:empty,.workspace #bulkmsg:empty{display:none}
+.workspace #msg{padding:10px;background:var(--muted);border-radius:8px}
+.workspace #query{width:min(100%,420px)}
+.workspace strong,.workspace small{overflow-wrap:anywhere}
+@media(max-width:740px){body:has(.workspace){margin:12px auto;padding:0 12px}.workspace .layout{display:block}.workspace nav{position:static;display:flex;flex-wrap:wrap;margin-bottom:12px}.workspace nav button{flex:1 1 100px;text-align:center}.workspace section,.workspace .panel{padding:12px}.workspace #jobs img{max-width:80px!important}}
+</style>
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.7 · UI-001</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -174,9 +204,9 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
 
     @app.get("/api/v1/downloads")
     def jobs(request: Request, status: Literal["queued", "paused", "canceled", "running", "completed", "failed"] | None = None,
-             limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0)):
+             limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0), scope: Literal["all","active","history"] = "all"):
         require(request)
-        return queue.list_jobs(db_path, status, limit, offset)
+        return queue.list_jobs(db_path, status, limit, offset, scope)
 
     @app.post("/api/v1/downloads", status_code=201)
     def add_job(request: Request, job: NewJob):
