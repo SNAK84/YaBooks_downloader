@@ -1,0 +1,2 @@
+# alpha.19.6 — folder picker
+Authenticated lazy directory browsing, explicit permitted roots, single selection per role, parent navigation, current-directory filter, path entry and creation under /storage. No files/system roots/symlinks listed. Creation is immediate; selecting a folder only edits settings draft. Bounded listing, no filesystem migration or schema change. Mobile-responsive native dialog. Browser acceptance pending.

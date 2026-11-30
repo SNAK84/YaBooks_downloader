@@ -1619,3 +1619,49 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(dst.read_bytes(),b"sample")
             self.assertEqual(src.read_bytes(),b"sample")
             self.assertEqual(list(root.glob(".publish-*")),[])
+
+
+    def test_storage_browser_and_create_folder(self):
+        from server import storage
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            mounted=root/"mounted"
+            mounted.mkdir()
+            (mounted/"Audio").mkdir()
+            (mounted/"Audio"/"Series").mkdir()
+            (mounted/".hidden").mkdir()
+            (mounted/"outside").symlink_to(root,target_is_directory=True)
+            (mounted/"regular.txt").write_text("not a folder")
+            with patch.object(storage,"ROOT",mounted),TestClient(create_app(root)) as client:
+                url="/api/v1/settings/storage"
+                self.assertEqual(client.get(url+"/browse").status_code,401)
+                set_password(root/"yabooks.sqlite3",PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                roots=client.get(url+"/browse").json()
+                self.assertFalse(roots["writable"])
+                self.assertIn("/storage",[i["path"] for i in roots["items"]])
+                listing=client.get(url+"/browse",params={"path":"/storage","role":"audio"}).json()
+                self.assertEqual([i["name"] for i in listing["items"]],["Audio"])
+                nested=client.get(url+"/browse",params={"path":"/storage/Audio","role":"audio"}).json()
+                self.assertEqual(nested["parent"],"/storage")
+                self.assertEqual(nested["items"][0]["name"],"Series")
+                for path in ("/etc","/data","/storage/../data","/storage/outside","/storage/.hidden","/bookorbit-drop"):
+                    self.assertEqual(client.get(url+"/browse",params={"path":path,"role":"audio"}).status_code,409)
+                request={"path":"/storage/Audio","name":"Новая папка","role":"audio"}
+                self.assertEqual(client.post(url+"/folder",json=request,headers={"sec-fetch-site":"cross-site"}).status_code,403)
+                self.assertEqual(client.post(url+"/folder",json={**request,"name":"../escape"}).status_code,409)
+                created=client.post(url+"/folder",json=request)
+                self.assertEqual(created.status_code,200)
+                self.assertEqual(created.json()["path"],"/storage/Audio/Новая папка")
+                self.assertTrue((mounted/"Audio"/"Новая папка").is_dir())
+                self.assertEqual(client.post(url+"/folder",json=request).status_code,409)
+                self.assertEqual(client.get(url).json()["settings"]["audio"],"/data/results")
+
+    def test_storage_folder_dialog_markup(self):
+        from server.dashboard import DASHBOARD
+        html=DASHBOARD.split("<script>")[0]
+        self.assertIn('<dialog id="folderdialog"',html)
+        for role in ("work","books","audio","comics","export"):
+            self.assertIn('data-folder-role="'+role+'"',html)
+        self.assertIn('id="folderchoose"',html)

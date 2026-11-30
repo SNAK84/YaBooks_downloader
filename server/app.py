@@ -16,7 +16,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.19.5.1"
+VERSION = "2.0.0-alpha.19.6"
 SCHEMA_VERSION = 10
 
 
@@ -180,7 +180,21 @@ body:has(.workspace)>small{font-size:12px}
 .workspace .inputrow button{flex:0 0 auto}
 .workspace .step{margin:20px 0 8px;padding-top:14px;border-top:1px solid var(--line)}
 .workspace .fieldgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px 14px}
-.workspace #storageform .widefield{grid-column:1/-1}.workspace .fieldgrid label select,.workspace .fieldgrid label input:not([type=checkbox]),.workspace #audiopreset{display:block;width:100%;margin-top:5px}
+.workspace #storageform .widefield{grid-column:1/-1}
+.workspace .folderfield{display:flex;align-items:center;gap:8px}.workspace .folderfield input{flex:1;min-width:0}.workspace .folderfield button{flex:none}
+.workspace #folderdialog{box-sizing:border-box;width:min(720px,calc(100vw - 24px));max-height:88dvh;overflow:auto;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:inherit;padding:18px}
+.workspace #folderdialog::backdrop{background:rgba(0,0,0,.65)}
+.workspace #folderdialog .folderheading,.workspace #folderdialog .foldertoolbar,.workspace #folderdialog .folderfooter{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.workspace #folderdialog .folderheading,.workspace #folderdialog .folderfooter{justify-content:space-between}
+.workspace #folderdialog .folderheading h3{margin:0}.workspace #folderdialog .folderheading p{margin:4px 0}
+.workspace #folderdialog .foldertoolbar{margin:8px 0}.workspace #folderdialog .foldertoolbar input{flex:1;min-width:100px}
+.workspace #folderdialog [hidden]{display:none!important}.workspace #folderdialog #folderfilter{width:100%;margin:4px 0;box-sizing:border-box}
+.workspace .folderitems{min-height:110px;max-height:35dvh;overflow:auto;border-block:1px solid var(--line);padding:4px 0}
+.workspace .folderrow{display:flex;align-items:center;width:100%;gap:10px;text-align:left;border:0;background:transparent;margin:0;padding:10px;border-radius:6px;box-sizing:border-box}
+.workspace .folderrow:hover,.workspace .folderrow:focus-visible{background:var(--muted)}.workspace .folderrow small{opacity:.7;overflow-wrap:anywhere;max-width:45%}.workspace .foldername{flex:1;min-width:0;overflow-wrap:anywhere}
+.workspace .foldericon{flex:none}.workspace .folderfooter{margin-top:12px}.workspace #folderselected{overflow-wrap:anywhere;flex:1;min-width:100px}.workspace .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:600px){.workspace #folderdialog{padding:12px}.workspace .folderrow{gap:6px}.workspace .folderfooter button{width:100%}}
+.workspace .fieldgrid label select,.workspace .fieldgrid label input:not([type=checkbox]),.workspace #audiopreset{display:block;width:100%;margin-top:5px}
 .workspace .advanced{font-size:.9rem;margin:10px 0;color:inherit}
 .workspace .advanced summary{opacity:.8}
 .workspace .submitrow{border-top:1px solid var(--line);margin-top:18px;padding-top:10px}
@@ -209,7 +223,7 @@ body:has(.workspace)>small{font-size:12px}
  .workspace .profilecard summary{overflow-wrap:anywhere}.workspace .profilecard summary strong{margin-right:12px}.workspace .profilecard summary small{display:block;margin-left:17px;margin-top:3px;opacity:.75}.workspace .profilecard .widefield{grid-column:1/-1}.workspace .profilecard .fieldgrid{margin-top:10px}.workspace .profilecard input:not([type=checkbox]){display:block;width:100%;margin-top:5px}.workspace .subtle{font-size:.85rem;color:var(--accent);border:0;background:transparent}
 @media(max-width:740px){.workspace .layout{display:block}.workspace nav .navlabel{display:none}.workspace nav button{flex:1 1 135px}.workspace #jobs .jobcard{grid-template-columns:64px minmax(0,1fr);gap:10px;padding:10px}.workspace .jobart{width:64px;height:86px}.workspace .inputrow button{width:100%}.workspace .stats{gap:5px}.workspace .stat{padding:8px}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.19.5.1 · AUTH-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.19.6 · AUTH-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -657,6 +671,17 @@ history.replaceState(null,'',location.pathname);
                 skipped += 1
         return {"updated": updated, "skipped": skipped,
                 "next": rows[-1]["id"] if len(rows) == 25 else None}
+
+    @app.get("/api/v1/settings/storage/browse")
+    def browse_storage(request: Request, path: str=Query("/",max_length=512), role: str=Query("work",max_length=16)):
+        require(request)
+        return storage.browse(db_path,path,role)
+
+    @app.post("/api/v1/settings/storage/folder")
+    def new_storage_folder(request: Request, body: storage.FolderCreate):
+        require(request)
+        require_json(request)
+        return storage.create_folder(db_path,body)
 
     @app.get("/api/v1/settings/storage")
     def get_storage(request: Request):

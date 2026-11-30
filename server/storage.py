@@ -131,6 +131,98 @@ def choices(db_path):
     return sorted(result)
 
 
+def browser_path(value, role):
+    if role not in FIELDS or not isinstance(value,str) or not 1<=len(value)<=512:
+        raise StorageError("storage_invalid_path")
+    if (not value.startswith("/") or value!=str(PurePosixPath(value)) or
+            ".." in PurePosixPath(value).parts or "\\" in value or
+            any(ord(ch)<32 or ord(ch)==127 for ch in value)):
+        raise StorageError("storage_invalid_path")
+    if value=="/":
+        return value
+    allowed=value=="/storage" or value.startswith("/storage/")
+    if role=="export":
+        allowed=allowed or value=="/bookorbit-drop"
+    else:
+        allowed=allowed or value in ("/data/results","/data/work")
+    if not allowed or any(part.startswith(".") for part in PurePosixPath(value).parts[1:]):
+        raise StorageError("storage_invalid_path")
+    return value
+
+
+def folder_item(db_path,value):
+    try:
+        p=directory(db_path,value)
+        exists=p.is_dir()
+        writable=os.access(p,os.W_OK|os.X_OK) if exists else (
+            value in ("/data/results","/data/work") and not p.exists() and os.access(p.parent,os.W_OK|os.X_OK))
+        return {"path":value,"name":value.rsplit("/",1)[-1],
+                "exists":exists,"writable":bool(writable),"expandable":exists and (value=="/storage" or value.startswith("/storage/"))}
+    except (StorageError,OSError):
+        return {"path":value,"name":value.rsplit("/",1)[-1],"exists":False,"writable":False,"expandable":False}
+
+
+def browse(db_path,value,role):
+    value=browser_path(value,role)
+    if value=="/":
+        roots=["/storage"]+(["/bookorbit-drop"] if role=="export" else ["/data/results","/data/work"])
+        items=[folder_item(db_path,p) for p in roots]
+        items=[i for i in items if i["exists"] or i["path"].startswith("/data/")]
+        return {"path":"/","parent":None,"items":items,"writable":False,"can_create":False,"truncated":False}
+    current=folder_item(db_path,value)
+    if not current["exists"] and not (value in ("/data/results","/data/work") and current["writable"]):
+        raise StorageError("storage_unavailable")
+    items=[]
+    truncated=False
+    if current["expandable"]:
+        p=directory(db_path,value)
+        try:
+            with os.scandir(p) as entries:
+                for n,entry in enumerate(entries):
+                    if n>=10000 or len(items)>=500:
+                        truncated=True
+                        break
+                    if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
+                        continue
+                    child=value+"/"+entry.name
+                    try:
+                        browser_path(child,role)
+                    except StorageError:
+                        continue
+                    items.append(folder_item(db_path,child))
+        except OSError:
+            raise StorageError("storage_unavailable") from None
+    parent=str(PurePosixPath(value).parent) if value.startswith("/storage/") else "/"
+    return {"path":value,"parent":parent,"items":sorted(items,key=lambda i:i["name"].casefold()),
+            "writable":current["writable"],"can_create":current["writable"] and current["expandable"],"truncated":truncated}
+
+
+class FolderCreate(BaseModel):
+    path:str=Field(max_length=512)
+    name:str=Field(min_length=1,max_length=255)
+    role:str=Field(max_length=16)
+
+
+def create_folder(db_path,request):
+    parent=browser_path(request.path,request.role)
+    name=request.name
+    if parent!="/storage" and not parent.startswith("/storage/"):
+        raise StorageError("storage_invalid_path")
+    if (name!=name.strip() or name.startswith(".") or "/" in name or "\\" in name
+            or any(ord(ch)<32 or ord(ch)==127 for ch in name) or len(name.encode("utf-8"))>255):
+        raise StorageError("storage_invalid_path")
+    child=browser_path(parent+"/"+name,request.role)
+    p=directory(db_path,parent,required=True)
+    # Never create through a final symlink or replace a pre-existing item.
+    try:
+        (p/name).mkdir(mode=0o770)
+    except FileExistsError:
+        raise StorageError("storage_folder_exists") from None
+    except OSError:
+        raise StorageError("storage_unavailable") from None
+    return browse(db_path,child,request.role)
+
+
 def result_file(db_path,job):
     from server import metadata
     return directory(db_path,job.get("result_dir",""))/(job["id"]+"."+metadata.artifact_suffix(job["format"]))
