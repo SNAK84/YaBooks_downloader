@@ -874,3 +874,52 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(client.post("/api/v1/downloads",json={**payload,"format":"epub"}).status_code,422)
                     self.assertEqual(client.post("/api/v1/downloads",json={**payload,"export_authorized":False}).status_code,422)
                     self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,201)
+
+
+    def test_audio_render_formats_and_metadata(self):
+        import io,zipfile,json
+        from PIL import Image
+        from server import prepare_audio as audio,metadata,yandex
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            chapters=[]
+            for n in (1,2):
+                p=root/f"source-{n}.m4a"
+                audio.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","sine=frequency=440:duration=1.2","-c:a","aac",str(p)])
+                chapters.append((n,f"Chapter {n}",p))
+            cover=io.BytesIO()
+            Image.new("RGB",(80,120),"red").save(cover,format="JPEG")
+            url="https://books.yandex.ru/audiobooks/sample123"
+            details={"title":"Audio book","authors":["Author"],"narrators":["Reader"],"series_list":[{"title":"Series","position_label":"2"}]}
+            for mode in audio.FORMATS:
+                target=root/(mode+"."+metadata.artifact_suffix(mode))
+                audio.render(chapters,details,url,mode,target,cover.getvalue())
+                audio.validate(target,mode,lambda:None)
+                tags=audio.read_tags(target,mode)
+                self.assertEqual(tags["book_title"],"Audio book")
+                self.assertEqual(tags["authors"],"Author")
+                if mode!="m4b":
+                    with zipfile.ZipFile(target) as z:
+                        self.assertEqual(z.namelist(),["01."+mode,"02."+mode,"cover.jpg","metadata.json"])
+                        self.assertEqual(json.loads(z.read("metadata.json"))["narrator"],"Reader")
+                        self.assertEqual(z.testzip(),None)
+                else:
+                    self.assertEqual(len(audio.probe(target)[2]["chapters"]),2)
+            self.assertTrue(yandex.accepts_format(url,"m4a"))
+            self.assertFalse(yandex.accepts_format(url,"epub"))
+            self.assertEqual(metadata.attachment_name({"format":"mp3","title":"Book","id":"x"}),"Book.zip")
+            with self.assertRaisesRegex(audio.AudioError,"audio_incomplete"):
+                audio.render([chapters[0],chapters[0]],details,url,"m4a",root/"bad.zip")
+
+    def test_audio_export_requires_explicit_file_manifest(self):
+        import asyncio
+        from server import yandex,prepare_audio
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            target=Path(tmp)/"audio.zip"
+            client=Mock()
+            for info in ({"audiobook":{"can_be_read":True}},
+                         {"audiobook":{"export":{"allowed":True,"chapters":[{"number":1,"url":"https://api.bookmate.yandex.net/stream.m3u8"}]}}}):
+                self.assertEqual(asyncio.run(yandex.export_audio(client,info,{},"https://books.yandex.ru/audiobooks/sample123",target,"m4a",prepare_audio)),25)
+                self.assertFalse(target.exists())
+            client.client.stream.assert_not_called()

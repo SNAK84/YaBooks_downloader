@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit, parse_qsl, urljoin
-from server import queue, metadata, yandex
+from server import queue, metadata, yandex, prepare_audio
 
 LOG = logging.getLogger(__name__)
 MAX_BYTES = 100 * 1024 * 1024
@@ -313,7 +313,7 @@ class Worker:
             return False
         jid = job["id"]
         part = self.results / (jid+".part")
-        final = self.results / (jid+"."+job["format"])
+        final = self.results / (jid+"."+metadata.artifact_suffix(job["format"]))
 
         def check():
             if self.stop.is_set() or queue.get(self.db,jid)["status"]!="running":
@@ -323,23 +323,30 @@ class Worker:
             part.unlink(missing_ok=True)
             final.unlink(missing_ok=True)
             if job["provider"]=="yandex":
-                if job["format"] not in FORMATS or job["format"]!=yandex.source_format(job["source_url"]):
+                if not yandex.accepts_format(job["source_url"],job["format"]):
                     raise ProviderError("unsupported_format")
-                size=yandex.fetch(job["source_url"],part,check)
+                if job["format"] in prepare_audio.FORMATS:
+                    size=yandex.fetch(job["source_url"],part,check,job["format"])
+                else:
+                    size=yandex.fetch(job["source_url"],part,check)
             else:
                 check_reference(job["source_url"],self.hosts)
                 if job["format"] not in FORMATS:
                     raise ProviderError("unsupported_format")
                 size = self.fetcher(job["source_url"],part,self.hosts,check)
-            validate(part,job["format"],check)
+            if job["format"] in prepare_audio.FORMATS:
+                prepare_audio.validate(part,job["format"],check)
+                details=prepare_audio.read_tags(part,job["format"])
+            else:
+                validate(part,job["format"],check)
+                details = metadata.read_epub(part) if job["format"]=="epub" else metadata.read_cbz(part)
             check()
-            details = metadata.read_epub(part) if job["format"]=="epub" else metadata.read_cbz(part)
             check()
             os.replace(part,final)
             queue.finish(self.db,jid,"completed",size,metadata=details)
         except Interrupted:
             queue.finish(self.db,jid,"queued")
-        except (ProviderError,yandex.AdapterError) as exc:
+        except (ProviderError,yandex.AdapterError,prepare_audio.AudioError) as exc:
             LOG.warning("Job %s rejected: %s",jid,str(exc))
             queue.finish(self.db,jid,"failed",error=str(exc))
         except Exception:

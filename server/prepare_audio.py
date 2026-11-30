@@ -1,0 +1,223 @@
+"""Bounded local formatting of ordinary, authorized audio files."""
+import io
+import json
+import math
+import subprocess
+import tempfile
+import warnings
+import zipfile
+from pathlib import Path
+from PIL import Image, ImageOps
+from server import metadata
+
+FORMATS=("m4a","mp3","m4b")
+MAX_BOOK=2*1024**3
+MAX_CHAPTER=256*1024**2
+MAX_CHAPTERS=500
+
+
+class AudioError(Exception):
+    pass
+
+
+def run(args,timeout=300):
+    try:
+        return subprocess.run(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                              check=True,timeout=timeout).stdout
+    except (OSError,subprocess.SubprocessError):
+        raise AudioError("audio_processing_failed") from None
+
+
+def probe(path):
+    try:
+        data=json.loads(run(["ffprobe","-v","error","-protocol_whitelist","file,pipe",
+            "-show_entries","stream=codec_type,codec_name,codec_tag_string,sample_rate,channels:format=duration:format_tags:chapter=start_time,end_time",
+            "-of","json",str(path)],30))
+        streams=[s for s in data.get("streams",[]) if s.get("codec_type")=="audio"]
+        if len(streams)!=1 or streams[0].get("codec_name") not in ("aac","mp3") or streams[0].get("codec_tag_string")=="enca":
+            raise ValueError()
+        duration=float(data["format"]["duration"])
+        if not math.isfinite(duration) or not 0<duration<=86400:
+            raise ValueError()
+        return streams[0],duration,data
+    except (ValueError,KeyError,TypeError):
+        raise AudioError("audio_invalid_input") from None
+
+
+def text(value,limit=300):
+    return metadata.clean(value,limit)
+
+
+def book_tags(details,source):
+    def joined(key):
+        raw=details.get(key,[])
+        return ", ".join(dict.fromkeys(text(x) for x in raw[:30] if text(x))) if isinstance(raw,list) else ""
+    series=details.get("series_list")
+    s=series[0] if isinstance(series,list) and len(series)==1 and isinstance(series[0],dict) else {}
+    index=s.get("position_label","")
+    return {"book_title":text(details.get("title")),"authors":joined("authors"),
+            "narrator":joined("narrators"),"series":text(s.get("title")),
+            "series_index":text(str(index),40) if isinstance(index,(str,int,float)) and not isinstance(index,bool) else "",
+            "date":text(details.get("publication_date"),40),"description":text(details.get("annotation"),2000),
+            "source":source}
+
+
+def cover_jpeg(raw):
+    if not raw or len(raw)>8*1024**2:
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error",Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(raw),formats=["JPEG","PNG","WEBP"]) as im:
+                if im.width*im.height>16_000_000:
+                    return None
+                im=ImageOps.exif_transpose(im).convert("RGBA")
+                im.thumbnail((512,512),Image.Resampling.LANCZOS)
+                bg=Image.new("RGB",(512,512),"white")
+                bg.paste(im,((512-im.width)//2,(512-im.height)//2),im.getchannel("A"))
+                out=io.BytesIO()
+                bg.save(out,format="JPEG",quality=92)
+                return out.getvalue()
+    except Exception:
+        return None
+
+
+def ffmeta(value):
+    return str(value).replace("\\","\\\\").replace("=","\\=").replace(";","\\;").replace("#","\\#").replace("\n"," ").replace("\r"," ")
+
+
+def args_tags(tags,title,track=None):
+    result=[]
+    data={"title":title,"album":tags["book_title"],"artist":tags["authors"],"album_artist":tags["authors"],
+          "composer":tags["narrator"],"grouping":tags["series"],"date":tags["date"],"genre":"Audiobook",
+          "comment":"; ".join(x for x in ("Чтец: "+tags["narrator"] if tags["narrator"] else "",
+              "Серия: "+tags["series"] if tags["series"] else "", "Номер: "+tags["series_index"] if tags["series_index"] else "",
+              tags["source"]) if x)}
+    if track:
+        data["track"]=track
+    for k,v in data.items():
+        if v:
+            result+=["-metadata",k+"="+v]
+    return result
+
+
+def render(chapters,details,source,mode,target,cover=None):
+    """chapters: ordered (number, title, local path). No network access."""
+    if mode not in FORMATS or not 0<len(chapters)<=MAX_CHAPTERS:
+        raise AudioError("audio_incomplete")
+    chapters=sorted(chapters,key=lambda x:x[0])
+    if [n for n,_,_ in chapters]!=list(range(1,len(chapters)+1)):
+        raise AudioError("audio_incomplete")
+    if sum(p.stat().st_size for _,_,p in chapters)>MAX_BOOK:
+        raise AudioError("audio_size_limit")
+    tags=book_tags(details,source)
+    with tempfile.TemporaryDirectory(prefix=".audio-",dir=target.parent) as tmp:
+        root=Path(tmp)
+        jpg=cover_jpeg(cover)
+        coverpath=root/"cover.jpg"
+        if jpg:
+            coverpath.write_bytes(jpg)
+        outputs=[]
+        durations=[]
+        width=max(2,len(str(len(chapters))))
+        # For M4B use homogeneous AAC chapters and concatenate without another encoding.
+        for number,title,path in chapters:
+            stream,duration,_=probe(path)
+            ext="m4a" if mode=="m4b" else mode
+            out=root/f"{number:0{width}d}.{ext}"
+            cmd=["ffmpeg","-nostdin","-v","error","-y","-protocol_whitelist","file,pipe","-i",str(path)]
+            if jpg and mode!="m4b":
+                cmd+=["-i",str(coverpath)]
+            cmd+=["-map","0:a:0","-map_metadata","-1","-map_chapters","-1"]
+            if jpg and mode!="m4b":
+                cmd+=["-map","1:v:0","-c:v","copy","-disposition:v:0","attached_pic"]
+            if ext=="mp3":
+                cmd+=["-c:a","copy"] if stream["codec_name"]=="mp3" else ["-c:a","libmp3lame","-b:a","128k"]
+                cmd+=["-id3v2_version","3"]
+            elif mode=="m4b":
+                # Normalize only when needed for a consistent concatenation format.
+                cmd+=["-c:a","aac","-b:a","128k","-ar","44100","-ac","2"]
+            else:
+                cmd+=["-c:a","copy"] if stream["codec_name"]=="aac" else ["-c:a","aac","-b:a","128k"]
+            cmd+=args_tags(tags,text(title) or f"Глава {number}",f"{number}/{len(chapters)}")
+            run(cmd+[str(out)])
+            _,actual,_=probe(out)
+            if abs(actual-duration)>1.0:
+                raise AudioError("audio_duration_mismatch")
+            durations.append(actual)
+            outputs.append(out)
+        if mode=="m4b":
+            listing=root/"concat.txt"
+            listing.write_text("".join("file '"+p.name+"'\n" for p in outputs),encoding="utf-8")
+            chapters_file=root/"chapters.txt"
+            lines=[";FFMETADATA1"]
+            pos=0
+            for (number,title,_),duration in zip(chapters,durations):
+                end=pos+round(duration*1000)
+                lines+=["[CHAPTER]","TIMEBASE=1/1000",f"START={pos}",f"END={end}","title="+ffmeta(text(title) or f"Глава {number}")]
+                pos=end
+            chapters_file.write_text("\n".join(lines)+"\n",encoding="utf-8")
+            cmd=["ffmpeg","-nostdin","-v","error","-y","-protocol_whitelist","file,pipe","-f","concat","-safe","1",
+                 "-i",str(listing),"-f","ffmetadata","-i",str(chapters_file)]
+            if jpg:
+                cmd+=["-i",str(coverpath)]
+            cmd+=["-map","0:a:0","-map_metadata","-1","-map_chapters","1","-c:a","copy"]
+            if jpg:
+                cmd+=["-map","2:v:0","-c:v","copy","-disposition:v:0","attached_pic"]
+            cmd+=args_tags(tags,tags["book_title"])
+            run(cmd+["-f","mp4",str(target)],600)
+            _,duration,data=probe(target)
+            if len(data.get("chapters",[]))!=len(chapters) or abs(duration-sum(durations))>max(1.0,len(chapters)*.1):
+                raise AudioError("audio_duration_mismatch")
+        else:
+            with zipfile.ZipFile(target,"x",compression=zipfile.ZIP_STORED,allowZip64=True) as z:
+                for p in outputs:
+                    z.write(p,p.name)
+                if jpg:
+                    z.write(coverpath,"cover.jpg")
+                z.writestr("metadata.json",json.dumps(tags,ensure_ascii=False))
+        if not 0<target.stat().st_size<=MAX_BOOK:
+            raise AudioError("audio_size_limit")
+
+
+def read_tags(path,mode):
+    blank={"book_title":"","authors":"","series":"","series_index":""}
+    try:
+        if mode=="m4b":
+            _,_,data=probe(path)
+            tags=data["format"].get("tags",{})
+            blank.update(book_title=text(tags.get("album") or tags.get("title")),authors=text(tags.get("artist"),500),
+                         series=text(tags.get("grouping")))
+            comment=tags.get("comment","")
+            for part in comment.split("; "):
+                if part.startswith("Номер: "):
+                    blank["series_index"]=text(part[7:],40)
+        else:
+            with zipfile.ZipFile(path) as z:
+                if z.getinfo("metadata.json").file_size>65536:
+                    return blank
+                data=json.loads(z.read("metadata.json"))
+                blank.update({k:text(data.get(k),500 if k=="authors" else 300) for k in blank})
+    except Exception:
+        pass
+    return blank
+
+
+def validate(path,mode,check):
+    if not 0<path.stat().st_size<=MAX_BOOK:
+        raise AudioError("audio_size_limit")
+    if mode=="m4b":
+        probe(path)
+    else:
+        with zipfile.ZipFile(path) as z:
+            names=z.namelist()
+            chapters=[n for n in names if n.endswith("."+mode)]
+            if not 0<len(chapters)<=MAX_CHAPTERS or len(set(names))!=len(names) or any("/" in n or "\\" in n or n not in chapters+["cover.jpg","metadata.json"] for n in names):
+                raise AudioError("audio_incomplete")
+            if sum(i.file_size for i in z.infolist())>MAX_BOOK or any(i.flag_bits&1 for i in z.infolist()):
+                raise AudioError("audio_invalid_input")
+            for info in z.infolist():
+                check()
+                with z.open(info) as f:
+                    while f.read(65536):
+                        check()

@@ -11,6 +11,7 @@ import stat
 import sys
 import tempfile
 import subprocess
+import signal
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -29,6 +30,7 @@ EXIT_ERRORS = {
     16:"epub_missing_container",17:"epub_missing_mimetype",18:"epub_wrong_mimetype",19:"epub_invalid_package",
     20:"epub_cover_unreadable",21:"epub_preparation_failed",
     22:"invalid_cbz",23:"comic_export_unavailable",24:"comic_export_host_not_allowed",
+    25:"audio_export_unavailable",26:"audio_incomplete",27:"audio_processing_failed",28:"audio_invalid_input",29:"audio_duration_mismatch",30:"audio_size_limit",
 }
 VALIDATION_EXIT = {value:code for code,value in EXIT_ERRORS.items()}
 TOKEN_LOCK = threading.RLock()
@@ -43,7 +45,7 @@ def reference(url):
         u = urlsplit(url)
         if u.scheme != "https" or u.hostname != "books.yandex.ru" or u.port not in (None,443) or u.username or u.password or u.query or u.fragment:
             raise ValueError()
-        match = re.fullmatch(r"/(?:books|comicbooks)/([a-zA-Z0-9_-]{1,160})/?", u.path)
+        match = re.fullmatch(r"/(?:books|comicbooks|audiobooks)/([a-zA-Z0-9_-]{1,160})/?", u.path)
         if not match:
             raise ValueError()
         value = match.group(1)
@@ -55,7 +57,13 @@ def reference(url):
 
 def source_format(url):
     reference(url)
-    return "cbz" if urlsplit(url).path.startswith("/comicbooks/") else "epub"
+    path=urlsplit(url).path
+    return "audio" if path.startswith("/audiobooks/") else "cbz" if path.startswith("/comicbooks/") else "epub"
+
+
+def accepts_format(url,fmt):
+    kind=source_format(url)
+    return fmt in ("m4a","mp3","m4b") if kind=="audio" else kind==fmt
 
 
 def enabled():
@@ -129,7 +137,7 @@ def inspect_book(url, transport=None):
     import httpx
     uid=reference(url)
     fmt=source_format(url)
-    kind="comicbook" if fmt=="cbz" else "book"
+    kind="audiobook" if fmt=="audio" else "comicbook" if fmt=="cbz" else "book"
     if not enabled():
         raise AdapterError("yandex_not_configured")
     token=read_token()
@@ -137,7 +145,7 @@ def inspect_book(url, transport=None):
         with httpx.Client(timeout=httpx.Timeout(15,connect=5),follow_redirects=False,
                           trust_env=False,transport=transport,
                           headers={"auth-token":token,"User-Agent":"YaBooks-Server/2","Accept":"application/json"}) as client:
-            with client.stream("GET","https://api.bookmate.yandex.net/api/v5/"+("comicbooks/" if fmt=="cbz" else "books/")+uid) as response:
+            with client.stream("GET","https://api.bookmate.yandex.net/api/v5/"+("audiobooks/" if fmt=="audio" else "comicbooks/" if fmt=="cbz" else "books/")+uid) as response:
                 if response.status_code in (401,403):
                     raise AdapterError("yandex_access_denied")
                 if response.status_code==404:
@@ -179,16 +187,20 @@ def inspect_book(url, transport=None):
         raise AdapterError("yandex_invalid_metadata") from None
 
 
-def fetch(url, target, check):
+def fetch(url, target, check, mode=None):
     if not enabled() or not configured():
         raise AdapterError("yandex_not_configured")
-    reference(url)
+    kind=source_format(url)
+    mode=mode or kind
+    if not accepts_format(url,mode):
+        raise AdapterError("yandex_invalid_reference")
+    is_audio=kind=="audio"
     with tempfile.TemporaryDirectory(prefix=".yandex-", dir=target.parent) as temp:
-        out=Path(temp)/("result."+source_format(url))
-        proc=subprocess.Popen([sys.executable,"-m","server.yandex",url,str(out)],
+        out=Path(temp)/("result."+("zip" if mode in ("m4a","mp3") else mode))
+        proc=subprocess.Popen([sys.executable,"-m","server.yandex",url,str(out),mode],start_new_session=True,
                               stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL)
-        deadline=time.monotonic()+180
+        deadline=time.monotonic()+(7200 if is_audio else 180)
         try:
             while proc.poll() is None:
                 check()
@@ -198,25 +210,27 @@ def fetch(url, target, check):
             if proc.returncode:
                 raise AdapterError(EXIT_ERRORS.get(proc.returncode,"yandex_transfer_failed"))
             check()
-            if not out.is_file() or out.is_symlink() or not 0 < out.stat().st_size <= MAX_BYTES:
+            if not out.is_file() or out.is_symlink() or not 0 < out.stat().st_size <= (2*1024**3 if is_audio else MAX_BYTES):
                 raise AdapterError("yandex_invalid_file")
             size=out.stat().st_size
             os.replace(out,target)
             return size
         finally:
             if proc.poll() is None:
-                proc.terminate()
                 try:
+                    os.killpg(proc.pid,signal.SIGTERM)
                     proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
+                    os.killpg(proc.pid,signal.SIGKILL)
+                    proc.wait()
+                except ProcessLookupError:
                     proc.wait()
 
 
-async def export_epub(url, target):
+async def export_epub(url, target, mode=None):
     # Use the existing local client without the interactive 401 handler.
     import httpx
-    from server import engine, prepare_epub, prepare_cbz
+    from server import engine, prepare_epub, prepare_cbz, prepare_audio
     sys.path.insert(0,str(SOURCE))
     from src.downloader import YandexBooksDownloader
     from src.config import URLS
@@ -233,7 +247,7 @@ async def export_epub(url, target):
         return 2
     uid=reference(url)
     fmt=source_format(url)
-    kind="comicbook" if fmt=="cbz" else "book"
+    kind="audiobook" if fmt=="audio" else "comicbook" if fmt=="cbz" else "book"
     client=NonInteractive()
     try:
         await client.initialize(token)
@@ -245,6 +259,8 @@ async def export_epub(url, target):
         book=info.get(kind,info)
         if not isinstance(book,dict) or book.get("can_be_read") is not True:
             return 3
+        if fmt=="audio":
+            return await export_audio(client,info,details,url,target,mode,prepare_audio)
         if fmt=="cbz":
             # Only a service-provided archive, never reconstructed viewer pages.
             # A separate permission to export is required by the job API.
@@ -287,7 +303,7 @@ async def export_epub(url, target):
         if exc.response.status_code==429:
             return 15
         return 3 if exc.response.status_code in (401,403,404) else 4
-    except (engine.ProviderError,prepare_epub.PreparationError) as exc:
+    except (engine.ProviderError,prepare_epub.PreparationError,prepare_audio.AudioError) as exc:
         return VALIDATION_EXIT.get(str(exc),5)
     except Exception:
         return 4
@@ -295,10 +311,79 @@ async def export_epub(url, target):
         await client.close()
 
 
+async def export_audio(client,info,details,url,target,mode,audio):
+    """Accept only an explicit file-export manifest, never offline streaming URLs."""
+    if mode not in audio.FORMATS:
+        return 25
+    book=info.get("audiobook",info)
+    export=book.get("export") if isinstance(book,dict) else None
+    if not isinstance(export,dict) or export.get("allowed") is not True:
+        return 25
+    tracks=export.get("chapters")
+    if not isinstance(tracks,list) or not 0<len(tracks)<=audio.MAX_CHAPTERS:
+        return 26
+    validated=[]
+    for track in tracks:
+        if not isinstance(track,dict):
+            return 26
+        n=track.get("number")
+        link=track.get("url")
+        if type(n) is not int or not isinstance(link,str):
+            return 26
+        p=urlsplit(link)
+        if (p.scheme!="https" or p.hostname!="api.bookmate.yandex.net" or p.port not in (None,443)
+                or p.username or p.password or p.fragment or not p.path.lower().endswith((".m4a",".mp3"))):
+            return 25
+        validated.append((n,track.get("title",""),link))
+    validated.sort(key=lambda item:item[0])
+    if [n for n,_,_ in validated]!=list(range(1,len(validated)+1)):
+        return 26
+    with tempfile.TemporaryDirectory(prefix=".audio-source-",dir=target.parent) as tmp:
+        root=Path(tmp)
+        chapters=[]
+        total=0
+        for n,title,link in validated:
+            path=root/(str(n)+Path(urlsplit(link).path).suffix.lower())
+            size=0
+            async with client.client.stream("GET",link,follow_redirects=False) as response:
+                if 300<=response.status_code<400:
+                    return 6
+                response.raise_for_status()
+                with path.open("xb") as f:
+                    async for chunk in response.aiter_bytes(65536):
+                        size+=len(chunk)
+                        total+=len(chunk)
+                        if size>audio.MAX_CHAPTER or total>audio.MAX_BOOK:
+                            return 30
+                        f.write(chunk)
+            if not size:
+                return 26
+            chapters.append((n,title,path))
+        cover=None
+        cover_url=details.get("cover_url")
+        if isinstance(cover_url,str):
+            p=urlsplit(cover_url)
+            if p.scheme=="https" and p.hostname=="api.bookmate.yandex.net" and p.port in (None,443) and not p.username and not p.password and not p.fragment:
+                try:
+                    async with client.client.stream("GET",cover_url,follow_redirects=False) as response:
+                        if response.status_code==200:
+                            data=bytearray()
+                            async for chunk in response.aiter_bytes(65536):
+                                data.extend(chunk)
+                                if len(data)>8*1024**2:
+                                    break
+                            if len(data)<=8*1024**2:
+                                cover=bytes(data)
+                except Exception:
+                    pass
+        audio.render(chapters,details,url,mode,target,cover)
+        return 0
+
+
 if __name__=="__main__":
-    if len(sys.argv)!=3 or not enabled() or not configured():
+    if len(sys.argv) not in (3,4) or not enabled() or not configured():
         raise SystemExit(2)
     try:
-        raise SystemExit(asyncio.run(export_epub(sys.argv[1],Path(sys.argv[2]))))
+        raise SystemExit(asyncio.run(export_epub(sys.argv[1],Path(sys.argv[2]),sys.argv[3] if len(sys.argv)==4 else None)))
     except Exception:
         raise SystemExit(4)

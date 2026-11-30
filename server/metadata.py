@@ -86,8 +86,12 @@ def read_cbz(path):
     return result
 
 
+def artifact_suffix(fmt):
+    return "zip" if fmt in ("m4a","mp3") else fmt
+
+
 def attachment_name(job):
-    fmt = job["format"]
+    fmt = artifact_suffix(job["format"])
     title = clean(job.get("book_title") or job.get("title"))
     author = clean(job.get("authors"))
     name = " - ".join(x for x in (author, title) if x)
