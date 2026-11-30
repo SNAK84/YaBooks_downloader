@@ -375,3 +375,33 @@ class ServerTests(unittest.TestCase):
                 with TestClient(create_app(path)) as client:
                     client.cookies.set(COOKIE,token)
                     self.assertEqual(client.get("/api/v1/catalogs").json()["items"],[])
+
+
+    def test_catalog_network_retry_and_diagnostics(self):
+        from server import opds, engine
+        from unittest.mock import patch
+        url="https://example.org/opds"
+        with patch.object(opds,"fetch_feed_once",side_effect=[engine.ProviderError("connect_timeout"),b"feed"]) as fetch, patch.object(opds.time,"sleep") as sleep:
+            self.assertEqual(opds.fetch_feed(url),b"feed")
+            self.assertEqual(fetch.call_count,2)
+            sleep.assert_called_once_with(2)
+        for code,count in (("connect_timeout",2),("tls_failed",1),("non_public_address",1),("catalog_http_429",1)):
+            with patch.object(opds,"fetch_feed_once",side_effect=engine.ProviderError(code)) as fetch, patch.object(opds.time,"sleep"):
+                with self.assertRaisesRegex(engine.ProviderError,"^"+code+"$"):
+                    opds.fetch_feed(url)
+                self.assertEqual(fetch.call_count,count)
+        with patch.object(engine,"PinnedHTTPS") as factory:
+            conn=factory.return_value
+            conn.getresponse.side_effect=TimeoutError()
+            with self.assertRaisesRegex(engine.ProviderError,"^catalog_response_timeout$"):
+                opds.fetch_feed_once(url)
+            factory.assert_called_once_with("example.org",timeout=20)
+            conn.sock.settimeout.assert_called_once_with(45)
+            conn.close.assert_called_once()
+        with patch.object(engine,"PinnedHTTPS") as factory:
+            response=factory.return_value.getresponse.return_value.__enter__.return_value
+            response.status=200
+            response.getheader.return_value="identity"
+            response.read.side_effect=TimeoutError()
+            with self.assertRaisesRegex(engine.ProviderError,"^catalog_read_timeout$"):
+                opds.fetch_feed_once(url)
