@@ -1,0 +1,18 @@
+services:
+  yabooks:
+    build: .
+    image: yabooks-downloader:2.0.0-alpha.1
+    container_name: yabooks-downloader
+    restart: unless-stopped
+    user: "568:568"
+    ports:
+      - "${YABOOKS_BIND_IP:-127.0.0.1}:${YABOOKS_PORT:-8788}:8788"
+    volumes:
+      - "${YABOOKS_DATA_PATH:-/mnt/NVME/YaBooks/data}:/data"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=32m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

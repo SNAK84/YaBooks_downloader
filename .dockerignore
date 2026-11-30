@@ -1,0 +1,6 @@
+**
+!Dockerfile
+!requirements-server.txt
+!server/
+!server/**
+**/__pycache__/

@@ -1,0 +1,1 @@
+"""YaBooks server foundation."""
