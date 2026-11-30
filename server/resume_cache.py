@@ -200,6 +200,62 @@ def saved_progress(part,rendered=False):
     return result
 
 
+def strong_etag(value):
+    return isinstance(value,str) and bool(re.fullmatch(r'"[!#-~]{1,250}"',value))
+
+
+def partial_record(path):
+    return path.with_suffix(".checkpoint")
+
+
+def discard_partial(path):
+    partial_record(path).unlink(missing_ok=True)
+    path.unlink(missing_ok=True)
+
+
+def checkpoint(path,key,resource,etag,total,size,sha):
+    marker=partial_record(path)
+    temp=marker.with_suffix(".checkpoint.tmp")
+    temp.unlink(missing_ok=True)
+    with temp.open("x",encoding="utf-8") as f:
+        json.dump({"identity":key,"resource":resource,"etag":etag,"total":total,
+                   "size":size,"sha256":sha},f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temp,marker)
+
+
+def recover_partial(path,key,limit):
+    """Return a verified prefix, truncating only uncheckpointed bytes."""
+    try:
+        meta=read_record(partial_record(path))
+        size,total=meta.get("size"),meta.get("total")
+        if (meta.get("identity")!=key or not key or not strong_etag(meta.get("etag"))
+                or not re.fullmatch(r"[0-9a-f]{64}",str(meta.get("resource","")))
+                or type(size) is not int or type(total) is not int or not 0<size<total<=limit):
+            raise ValueError("Invalid checkpoint")
+        h=hashlib.sha256()
+        fd=os.open(path,os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,"r+b") as f:
+            st=os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_size<size or st.st_size>total:
+                raise ValueError("Invalid partial file")
+            remaining=size
+            while remaining:
+                chunk=f.read(min(remaining,1024*1024))
+                if not chunk:
+                    raise ValueError("Incomplete checkpoint")
+                h.update(chunk)
+                remaining-=len(chunk)
+            if h.hexdigest()!=meta.get("sha256"):
+                raise ValueError("Damaged checkpoint")
+            f.truncate(size)
+        return meta,h
+    except (OSError,ValueError,TypeError):
+        discard_partial(path)
+        return None,None
+
+
 class Cache:
     def __init__(self,root):
         self.root=private_dir(Path(root))
@@ -252,6 +308,15 @@ class Cache:
                 previous.unlink()
         return path.with_suffix(path.suffix+".part")
 
+    def download_path(self,n,ext):
+        path,record=self.paths(n,ext)
+        partial=path.with_suffix(path.suffix+".part")
+        marker=partial_record(partial)
+        for previous in self.root.glob(str(n)+".*"):
+            if previous not in (partial,marker) and (previous.is_file() or previous.is_symlink()):
+                previous.unlink()
+        return partial
+
     def commit(self,n,ext,key,temp,size):
         path,record=self.paths(n,ext)
         actual,sha=digest(temp)
@@ -261,6 +326,7 @@ class Cache:
             os.fsync(f.fileno())
         os.replace(temp,path)
         self.write_record(record,key,size,sha)
+        partial_record(temp).unlink(missing_ok=True)
         return path
 
     @staticmethod

@@ -557,21 +557,32 @@ def playlist_files(playlist,limit,quality="max",variants=None):
     return ordered_files(selected)
 
 
-def fetch_audio_file(link,path,token,limit,on_bytes=None):
-    """Bounded, pinned HTTPS transfer. Credentials are sent to the API only."""
+def fetch_audio_file(link,path,token,limit,on_bytes=None,*,resume_key=None,on_resume=None):
+    """Bounded authorized HTTPS transfer with verified partial checkpoints."""
     from server import engine
     import http.client
+    import hashlib
+    path=Path(path)
+    saved,hasher=resume_cache.recover_partial(path,resume_key,limit) if resume_key else (None,None)
     seen=set()
-    for _ in range(6):
+    redirected=0
+    fallback=False
+    while redirected<=5:
         p=media_reference(link)
         if link in seen:
             raise AdapterError("yandex_http_redirect")
         seen.add(link)
+        # Bind validators to the actual resource (including the origin), not
+        # merely the requested chapter. No raw CDN URL is stored.
+        resource=resume_cache.identity("transfer","",None,1,"",link,"direct")
+        offset=saved["size"] if saved and saved["resource"]==resource else 0
         conn=engine.PinnedHTTPS(p.hostname,timeout=20)
         try:
             headers={"User-Agent":"YaBooks-Server/2","Accept-Encoding":"identity"}
             if p.hostname==API_HOST and token:
                 headers["auth-token"]=token
+            if offset:
+                headers.update({"Range":f"bytes={offset}-","If-Range":saved["etag"]})
             conn.request("GET",(p.path or "/")+("?" + p.query if p.query else ""),headers=headers)
             with conn.getresponse() as response:
                 if response.status in engine.REDIRECT_CODES:
@@ -579,35 +590,81 @@ def fetch_audio_file(link,path,token,limit,on_bytes=None):
                     if not location:
                         raise AdapterError("yandex_http_redirect")
                     link=urljoin(link,location)
+                    redirected+=1
                     continue
-                if response.status!=200:
+                if response.status not in (200,206) and not (offset and response.status==416):
                     raise AdapterError({401:"yandex_auth_required",403:"yandex_forbidden",404:"yandex_book_not_found",429:"yandex_rate_limit"}.get(response.status,"yandex_network_error"))
                 if response.getheader("Content-Encoding","identity").lower()!="identity":
                     raise AdapterError("audio_invalid_input")
                 length=response.getheader("Content-Length")
                 expected=int(length) if length is not None else None
-                if expected is not None and not 0<expected<=limit:
+                etag=response.getheader("ETag")
+                if response.status==206 or response.status==416:
+                    match=re.fullmatch(r"bytes ([0-9]+)-([0-9]+)/([0-9]+)",response.getheader("Content-Range",""))
+                    valid=(response.status==206 and offset and match
+                           and tuple(map(int,match.groups()))==(offset,saved["total"]-1,saved["total"])
+                           and expected==saved["total"]-offset and etag==saved["etag"])
+                    if not valid:
+                        if not offset or fallback:
+                            raise AdapterError("audio_file_incomplete")
+                        resume_cache.discard_partial(path)
+                        saved=hasher=None
+                        fallback=True
+                        seen.remove(link)
+                        continue
+                    total=saved["total"]
+                else:
+                    # A full 200 means Range was ignored or the validator changed.
+                    if resume_key:
+                        resume_cache.discard_partial(path)
+                    offset=0
+                    hasher=hashlib.sha256()
+                    total=expected
+                if total is not None and not 0<total<=limit:
                     raise AdapterError("audio_size_limit")
                 settings=audio_limits.current()
-                if not audio_limits.has_space(path.parent,settings,expected or 0):
+                if not audio_limits.has_space(path.parent,settings,(total-offset) if total else 0):
                     raise AdapterError("audio_disk_space")
-                size=0
-                next_space_check=0
+                size=offset
+                next_space_check=offset
+                checkpoint_at=offset
+                resumable=bool(resume_key and total and resume_cache.strong_etag(etag))
+                if on_resume:
+                    on_resume(offset)
                 if on_bytes:
-                    on_bytes(0,expected or 0)
-                with path.open("xb") as out:
-                    while chunk:=response.read1(65536):
-                        size+=len(chunk)
-                        if size>limit:
-                            raise AdapterError("audio_size_limit")
-                        if size>=next_space_check:
-                            if not audio_limits.has_space(path.parent,settings,len(chunk)):
-                                raise AdapterError("audio_disk_space")
-                            next_space_check=size+8*1024**2
-                        out.write(chunk)
-                        if on_bytes:
-                            on_bytes(size,expected or 0)
-                if not size or (expected is not None and size!=expected):
+                    on_bytes(size,total or 0)
+                flags=os.O_WRONLY|os.O_NOFOLLOW|os.O_NONBLOCK
+                flags|=os.O_APPEND if offset else os.O_CREAT|os.O_EXCL
+                fd=os.open(path,flags,0o600)
+                with os.fdopen(fd,"ab" if offset else "wb") as out:
+                    if not stat.S_ISREG(os.fstat(out.fileno()).st_mode) or os.fstat(out.fileno()).st_size!=offset:
+                        raise AdapterError("audio_invalid_input")
+                    def save():
+                        nonlocal checkpoint_at
+                        if resumable and checkpoint_at<size<total:
+                            out.flush()
+                            os.fsync(out.fileno())
+                            resume_cache.checkpoint(path,resume_key,resource,etag,total,size,hasher.hexdigest())
+                            checkpoint_at=size
+                    try:
+                        while chunk:=response.read1(65536):
+                            if size+len(chunk)>limit or total is not None and size+len(chunk)>total:
+                                raise AdapterError("audio_size_limit")
+                            if size>=next_space_check:
+                                if not audio_limits.has_space(path.parent,settings,len(chunk)):
+                                    raise AdapterError("audio_disk_space")
+                                next_space_check=size+8*1024**2
+                            out.write(chunk)
+                            if resumable:
+                                hasher.update(chunk)
+                            size+=len(chunk)
+                            if resumable and size-checkpoint_at>=4*1024**2:
+                                save()
+                            if on_bytes:
+                                on_bytes(size,total or 0)
+                    finally:
+                        save()
+                if not size or (total is not None and size!=total):
                     raise AdapterError("audio_file_incomplete")
                 return size
         except engine.ProviderError as exc:
@@ -705,20 +762,24 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
                 continue
             key=resume_cache.identity(url,quality,token,n,title,link,variants.get(n))
             try:
-                path=cache.begin(n,ext) if cache else root/(str(n)+ext)
+                path=cache.download_path(n,ext) if cache else root/(str(n)+ext)
             except (OSError,ValueError):
                 return VALIDATION_EXIT["audio_cache_unavailable"]
+            resumed=0
+            def on_resume(offset):
+                nonlocal resumed
+                resumed=offset
             def event(size=0,expected=0,force=True):
                 report("downloading",force=force,chapters_done=reused+network_done,chapters_total=count,chapter=n,
                        bytes_done=total+size,file_bytes=size,file_total=expected,
-                       rate=int((network_bytes+size)/max(.001,time.monotonic()-started)),
+                       rate=int((network_bytes+max(0,size-resumed))/max(.001,time.monotonic()-started)),resumed_bytes=resumed,
                        reused_chapters=reused,network_done=network_done,network_total=network_total)
             event()
             remaining=limits.source_bytes-total
             if remaining<=0:
                 return VALIDATION_EXIT["audio_source_limit"]
             try:
-                size=await asyncio.to_thread(fetch_audio_file,link,path,token,min(limits.chapter_bytes,remaining),lambda size,expected:event(size,expected,False))
+                size=await asyncio.to_thread(fetch_audio_file,link,path,token,min(limits.chapter_bytes,remaining),lambda size,expected:event(size,expected,False),resume_key=key if cache else None,on_resume=on_resume)
                 if cache:
                     path=cache.commit(n,ext,key,path,size)
             except AdapterError as exc:
@@ -729,7 +790,7 @@ async def export_audio(client,info,details,url,target,mode,audio,report=progress
             except (OSError,ValueError):
                 return VALIDATION_EXIT["audio_cache_unavailable"]
             total+=size
-            network_bytes+=size
+            network_bytes+=size-resumed
             network_done+=1
             chapters.append((n,title,path))
             report("downloading",chapters_done=reused+network_done,chapters_total=count,bytes_done=total,

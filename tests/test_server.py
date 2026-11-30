@@ -939,7 +939,7 @@ class ServerTests(unittest.TestCase):
             client.client.headers={"auth-token":"synthetic"}
             client.api_get=AsyncMock(return_value={"tracks":[{"number":1,"title":"Chapter","offline":{"max_bit_rate":{"url":"https://audio.bookmate.ru/chapter.m3u8?sig=x"}}}]})
             calls=[]
-            def fetch(link,path,token,limit,on_bytes=None):
+            def fetch(link,path,token,limit,on_bytes=None,**kwargs):
                 calls.append(link)
                 if on_bytes:
                     on_bytes(9,9)
@@ -952,6 +952,63 @@ class ServerTests(unittest.TestCase):
                 client.api_get.reset_mock()
                 self.assertEqual(asyncio.run(yandex.export_audio(client,{"audiobook":{"can_be_read":False}}, {},url,target,"m4a",prepare_audio)),31)
                 client.api_get.assert_not_called()
+
+    def test_partial_audio_range_resume_and_safe_fallback(self):
+        from unittest.mock import Mock,patch
+        from server import yandex,engine,resume_cache
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            link="https://audio.bookmate.ru/chapter.m4a"
+            key="a"*64
+            path=root/"1.m4a.part"
+            tag='"version-one"'
+            def response(status,headers,chunks):
+                obj=Mock()
+                obj.status=status
+                obj.getheader.side_effect=lambda k,d=None:headers.get(k,d)
+                obj.read1.side_effect=chunks
+                obj.__enter__=Mock(return_value=obj)
+                obj.__exit__=Mock(return_value=False)
+                conn=Mock()
+                conn.getresponse.return_value=obj
+                return conn
+            def interrupted():
+                resume_cache.discard_partial(path)
+                first=response(200,{"Content-Length":"8","ETag":tag},[b"abcd",b""])
+                with patch.object(engine,"PinnedHTTPS",return_value=first):
+                    with self.assertRaisesRegex(yandex.AdapterError,"audio_file_incomplete"):
+                        yandex.fetch_audio_file(link,path,"synthetic",100,resume_key=key)
+                self.assertEqual(resume_cache.read_record(resume_cache.partial_record(path))["size"],4)
+            interrupted()
+            # Simulate uncheckpointed bytes written before a process crash.
+            with path.open("ab") as f:
+                f.write(b"xx")
+            second=response(206,{"Content-Length":"4","Content-Range":"bytes 4-7/8","ETag":tag},[b"efgh",b""])
+            with patch.object(engine,"PinnedHTTPS",return_value=second):
+                self.assertEqual(yandex.fetch_audio_file(link,path,"synthetic",100,resume_key=key),8)
+            self.assertEqual(second.request.call_args.kwargs["headers"]["Range"],"bytes=4-")
+            self.assertEqual(second.request.call_args.kwargs["headers"]["If-Range"],tag)
+            self.assertEqual(path.read_bytes(),b"abcdefgh")
+            interrupted()
+            full=response(200,{"Content-Length":"8","ETag":'"new"'},[b"12345678",b""])
+            with patch.object(engine,"PinnedHTTPS",return_value=full):
+                self.assertEqual(yandex.fetch_audio_file(link,path,"synthetic",100,resume_key=key),8)
+            self.assertEqual(path.read_bytes(),b"12345678")
+            interrupted()
+            bad=response(206,{"Content-Length":"4","Content-Range":"bytes 3-6/8","ETag":tag},[b"bad",b""])
+            full=response(200,{"Content-Length":"8","ETag":tag},[b"abcdefgh",b""])
+            with patch.object(engine,"PinnedHTTPS",side_effect=[bad,full]):
+                self.assertEqual(yandex.fetch_audio_file(link,path,"synthetic",100,resume_key=key),8)
+            self.assertNotIn("Range",full.request.call_args.kwargs["headers"])
+            interrupted()
+            path.write_bytes(b"xxxx")
+            full=response(200,{"Content-Length":"8"},[b"abcdefgh",b""])
+            with patch.object(engine,"PinnedHTTPS",return_value=full):
+                self.assertEqual(yandex.fetch_audio_file(link,path,"synthetic",100,resume_key=key),8)
+            self.assertNotIn("Range",full.request.call_args.kwargs["headers"])
+            self.assertFalse(resume_cache.partial_record(path).exists())
+            self.assertFalse(resume_cache.strong_etag('W/"weak"'))
 
     def test_audio_media_headers_and_redirect(self):
         from unittest.mock import Mock,patch
@@ -1702,7 +1759,7 @@ class ServerTests(unittest.TestCase):
             client.api_get=AsyncMock(return_value={"tracks":[{"number":n,"title":"Chapter "+str(n),"offline":{"max_bit_rate":{"url":"https://audio.bookmate.ru/"+str(n)+".m3u8?sig=x"}}} for n in (1,2)]})
             calls=[]
             fail=True
-            def fetch(link,path,token,limit,on_bytes=None):
+            def fetch(link,path,token,limit,on_bytes=None,**kwargs):
                 calls.append(link)
                 path.write_bytes(b"synthetic")
                 if fail and "/2.m4a" in link:
@@ -2049,7 +2106,7 @@ class ServerTests(unittest.TestCase):
                 attempt+=1
                 cache,work=resume_cache.prepare(target)
                 client.api_get.return_value={"tracks":[{"number":n,"title":str(n),"offline":{"max_bit_rate":{"url":f"https://audio.bookmate.ru/ab/audio/1/abcdefghijkl/{str(attempt)*(188 if attempt==1 else 191)}/mnopqrstuvwx/{n:04d}.m3u8?sig={attempt}"}}} for n in (1,2,3)]}
-                def file_fetch(link,path,token,limit,on_bytes=None):
+                def file_fetch(link,path,token,limit,on_bytes=None,**kwargs):
                     calls.append(link)
                     path.write_bytes(b"synthetic")
                     if attempt==1 and "/0002.m4a" in link:
