@@ -88,7 +88,7 @@ def attach(db_path,job):
             try:
                 path=storage.work_file(db_path,job)
                 saved=resume_cache.saved_progress(path,rendered=True)
-                if saved is None and not job.get("source_job_id"):
+                if (saved is None or "chapters_total" not in saved) and not job.get("source_job_id"):
                     saved=resume_cache.saved_progress(path)
                 if saved is not None:
                     job["progress"]=saved
