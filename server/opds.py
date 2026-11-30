@@ -193,7 +193,7 @@ def plain(value, limit=300):
     return value.strip()[:limit] if isinstance(value,str) else ""
 
 
-def acquisition(rel, media, href, base, hosts):
+def acquisition(rel, media, href, base):
     if isinstance(rel,str):
         rel=rel.split()
     if not isinstance(rel,list) or not any(x in ("http://opds-spec.org/acquisition","http://opds-spec.org/acquisition/open-access") for x in rel):
@@ -205,7 +205,7 @@ def acquisition(rel, media, href, base, hosts):
         return None
     try:
         url=urljoin(base,href)
-        engine.check_reference(url,hosts)
+        engine.check_reference(url)
         if len(url)>2048:
             return None
         return {"format":fmt,"url":url}
@@ -239,7 +239,7 @@ def navigation(rel, media, href, base, title=None):
         return None
 
 
-def parse_feed(data, base, hosts):
+def parse_feed(data, base):
     try:
         if data.lstrip().startswith((b"{",b"[")):
             root=json.loads(data)
@@ -256,7 +256,7 @@ def parse_feed(data, base, hosts):
                 if isinstance(authors,(str,dict)):
                     authors=[authors]
                 names=[plain(a.get("name") if isinstance(a,dict) else a) for a in authors]
-                links=[acquisition(l.get("rel"),l.get("type"),l.get("href"),base,hosts) for l in p.get("links",[])]
+                links=[acquisition(l.get("rel"),l.get("type"),l.get("href"),base) for l in p.get("links",[])]
                 items.append({"title":plain(m.get("title")) or "Без названия","authors":", ".join(filter(None,names))[:500],"description":plain(m.get("description"),1000),"files":[l for l in links if l],"navigation":[]})
             for l in nav[:max(0,MAX_ITEMS-len(items))]:
                 n=navigation(l.get("rel",[]),l.get("type","application/opds+json"),l.get("href"),base)
@@ -270,7 +270,7 @@ def parse_feed(data, base, hosts):
         entries=root.findall(ATOM+"entry")
         items=[]
         for e in entries[:MAX_ITEMS]:
-            links=[acquisition(l.get("rel"),l.get("type"),l.get("href"),base,hosts) for l in e.findall(ATOM+"link")]
+            links=[acquisition(l.get("rel"),l.get("type"),l.get("href"),base) for l in e.findall(ATOM+"link")]
             nav=[navigation(l.get("rel",""),l.get("type",""),l.get("href"),base,l.get("title")) for l in e.findall(ATOM+"link")]
             names=[plain(a.findtext(ATOM+"name")) for a in e.findall(ATOM+"author")]
             items.append({"title":plain(e.findtext(ATOM+"title")) or "Без названия","authors":", ".join(filter(None,names))[:500],"description":plain(e.findtext(ATOM+"summary"),1000),"files":[l for l in links if l],"navigation":[n for n in nav if n]})
@@ -371,7 +371,7 @@ def discover_search(catalog,query,fetcher):
     raise engine.ProviderError("catalog_search_not_configured")
 
 
-def browse(catalog, query, hosts, fetcher=fetch_feed, token=None):
+def browse(catalog, query, fetcher=fetch_feed, token=None):
     if authenticated(catalog):
         original_fetcher=fetcher
         def fetcher(url):
@@ -386,7 +386,7 @@ def browse(catalog, query, hosts, fetcher=fetch_feed, token=None):
             url=catalog["search_template"].replace("{searchTerms}",quote(query,safe=""))
         else:
             url=discover_search(catalog,query,fetcher)
-    result=parse_feed(fetcher(url),url,hosts)
+    result=parse_feed(fetcher(url),url)
     if authenticated(catalog):
         # Credentials and authenticated acquisition remain on the configured origin.
         for item in result["items"]:
@@ -398,11 +398,11 @@ def browse(catalog, query, hosts, fetcher=fetch_feed, token=None):
     return result
 
 
-def check_connection(catalog,hosts):
+def check_connection(catalog):
     def fetch(url):
         return fetch_feed(url,auth_headers(catalog,url))
     raw=fetch(catalog["url"])
-    result=parse_feed(raw,catalog["url"],hosts)
+    result=parse_feed(raw,catalog["url"])
     search="manual" if catalog["search_template"] else "unavailable"
     if search!="manual":
         try:
@@ -412,5 +412,4 @@ def check_connection(catalog,hosts):
             if str(exc)!="catalog_search_not_configured":
                 raise
     return {"protocol":result["protocol"],"items":len(result["items"]),
-            "search_mode":search,"authenticated":authenticated(catalog),
-            "download_host_allowed":catalog_url(catalog["url"]).hostname in hosts}
+            "search_mode":search,"authenticated":authenticated(catalog)}

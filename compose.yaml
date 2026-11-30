@@ -1,6 +1,6 @@
 services:
   yabooks:
-    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.24.1
+    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.24.2
     build:
       context: .
     container_name: yabooks-downloader
@@ -26,7 +26,6 @@ services:
       YABOOKS_OAUTH_CALLBACK_URL: "${YABOOKS_OAUTH_CALLBACK_URL:-}"
       YABOOKS_EXPORT_ENABLED: "${YABOOKS_EXPORT_ENABLED:-0}"
       YABOOKS_OPDS_CATALOGS: "${YABOOKS_OPDS_CATALOGS:-[]}"
-      YABOOKS_DIRECT_HOSTS: "${YABOOKS_DIRECT_HOSTS:-}"
       YABOOKS_SECURE_COOKIE: "${YABOOKS_SECURE_COOKIE:-0}"
     read_only: true
     tmpfs:

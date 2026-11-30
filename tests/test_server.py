@@ -11,6 +11,13 @@ PASSWORD = "Test-password-123!"
 
 
 class ServerTests(unittest.TestCase):
+    def setUp(self):
+        # API tests control queue state explicitly; never run real network jobs in the background.
+        from unittest.mock import patch
+        worker = patch("server.engine.Worker.loop", return_value=None)
+        worker.start()
+        self.addCleanup(worker.stop)
+
     def test_auth_and_logout(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -115,7 +122,7 @@ class ServerTests(unittest.TestCase):
                 self.assertIn("Тестовая очередь",client.get("/").text)
 
 
-    def test_direct_disabled_and_pending_not_claimed(self):
+    def test_direct_enabled_and_pending_not_claimed(self):
         from server import queue
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)
@@ -123,9 +130,11 @@ class ServerTests(unittest.TestCase):
                 set_password(path / "yabooks.sqlite3", PASSWORD)
                 client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
                 payload={"source_url":"https://example.org/a.epub","format":"epub","provider":"direct"}
-                self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,422)
+                self.assertTrue(client.get("/api/v1/providers").json()["direct"]["enabled"])
+                self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,201)
                 self.assertEqual(client.post("/api/v1/downloads",json={**payload,"provider":"pending"}).status_code,201)
-                self.assertIsNone(queue.claim(path / "yabooks.sqlite3"))
+                self.assertIsNotNone(queue.claim(path / "yabooks.sqlite3",("direct",)))
+                self.assertIsNone(queue.claim(path / "yabooks.sqlite3",("direct",)))
 
     def test_direct_worker_and_validation(self):
         import zipfile
@@ -134,19 +143,19 @@ class ServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"yabooks.sqlite3"
             initialize(path)
-            def fake(url,target,hosts,check):
+            def fake(url,target,check):
                 check()
                 with zipfile.ZipFile(target,"w") as z:
                     z.writestr("mimetype","application/epub+zip")
                     z.writestr("META-INF/container.xml","<container/>")
                 return target.stat().st_size
-            worker=engine.Worker(path,{"example.org"},fake)
+            worker=engine.Worker(path,fake)
             worker.results.mkdir()
             job=queue.create(path,"https://example.org/a.epub","","epub","direct")
             self.assertTrue(worker.run_once())
             self.assertEqual(queue.get(path,job["id"])["status"],"completed")
             self.assertTrue((worker.results/(job["id"]+".epub")).is_file())
-            bad=queue.create(path,"https://wrong.example/a.epub","","epub","direct")
+            bad=queue.create(path,"https://127.0.0.1/a.epub","","epub","direct")
             self.assertTrue(worker.run_once())
             self.assertEqual(queue.get(path,bad["id"])["status"],"failed")
             with self.assertRaises(engine.ProviderError):
@@ -177,13 +186,18 @@ class ServerTests(unittest.TestCase):
         from server.app import NewJob
         base = "https://example.org/download"
         query = "?out=epub&md5=" + "a"*32
-        with patch.dict("os.environ", {"YABOOKS_DIRECT_HOSTS":"example.org"}):
+        with patch.dict("os.environ", {}, clear=False):
             self.assertEqual(NewJob(source_url=base+query,format="epub",provider="direct").source_url,base+query)
             for suffix in ("?token=secret", query+"&token=secret", query+"&out=epub", "?out=epub&md5=x", "?out=mp3&md5="+"a"*32):
                 with self.assertRaises(engine.ProviderError):
-                    engine.check_reference(base+suffix,{"example.org"})
-            with self.assertRaises(engine.ProviderError):
-                engine.check_reference(base+query,{"other.example"})
+                    engine.check_reference(base+suffix)
+            self.assertEqual(engine.check_reference("https://other.example/book.epub").hostname,"other.example")
+            for url in ("https://127.0.0.1/book", "https://192.168.1.1/book", "https://[::1]/book", "https://169.254.169.254/book"):
+                with self.assertRaises(engine.ProviderError):
+                    engine.check_reference(url)
+            with patch.object(engine.socket,"getaddrinfo",return_value=[(2,1,6,"",("192.168.1.1",443))]):
+                with self.assertRaisesRegex(engine.ProviderError,"non_public_address"):
+                    engine.public_addresses("public-looking.example")
             with tempfile.TemporaryDirectory() as tmp:
                 with patch.object(engine,"PinnedHTTPS") as conn:
                     response=conn.return_value.getresponse.return_value.__enter__.return_value
@@ -191,7 +205,7 @@ class ServerTests(unittest.TestCase):
                     response.getheader.side_effect=lambda key, default=None: {"Content-Length":"3"}.get(key,default)
                     response.read1.side_effect=[b"abc",b""]
                     target=Path(tmp)/"sample"
-                    self.assertEqual(engine.fetch(base+query,target,{"example.org"},lambda:None),3)
+                    self.assertEqual(engine.fetch(base+query,target,lambda:None),3)
                     self.assertEqual(conn.return_value.request.call_args.args[:2],("GET","/download"+query))
                 with TestClient(create_app(Path(tmp))) as client:
                     set_password(Path(tmp)/"yabooks.sqlite3",PASSWORD)
@@ -218,7 +232,7 @@ class ServerTests(unittest.TestCase):
                 with patch.object(engine,"PinnedHTTPS") as conn:
                     getattr(conn.return_value,stage).side_effect=error
                     with self.assertRaisesRegex(engine.ProviderError, "^"+expected+"$"):
-                        engine.fetch(url,target,{"example.org"},lambda:None)
+                        engine.fetch(url,target,lambda:None)
                     conn.assert_called_once_with("example.org",timeout=10)
                     if stage=="getresponse":
                         conn.return_value.sock.settimeout.assert_called_with(60)
@@ -229,13 +243,12 @@ class ServerTests(unittest.TestCase):
                 response.getheader.side_effect=lambda key,default=None: default
                 response.read1.side_effect=TimeoutError()
                 with self.assertRaisesRegex(engine.ProviderError,"^read_timeout$"):
-                    engine.fetch(url,target,{"example.org"},lambda:None)
+                    engine.fetch(url,target,lambda:None)
 
 
     def test_direct_redirect_chain_and_rejections(self):
         from server import engine
         from unittest.mock import patch, MagicMock
-        hosts={"example.org","files.example.org"}
         start="https://example.org/book"
         query="?out=epub&md5="+"a"*32
 
@@ -253,7 +266,7 @@ class ServerTests(unittest.TestCase):
             second=mock_conn(307,"https://files.example.org/file.epub")
             last=mock_conn(200)
             with patch.object(engine,"PinnedHTTPS",side_effect=[first,second,last]) as factory:
-                self.assertEqual(engine.fetch(start,target,hosts,lambda:None),3)
+                self.assertEqual(engine.fetch(start,target,lambda:None),3)
                 self.assertEqual(target.read_bytes(),b"abc")
                 self.assertEqual(second.request.call_args.args[:2],("GET","/convert"+query))
                 self.assertEqual([c.args[0] for c in factory.call_args_list],["example.org","example.org","files.example.org"])
@@ -262,7 +275,6 @@ class ServerTests(unittest.TestCase):
 
             for location,expected in (
                 ("http://example.org/file","redirect_not_allowed"),
-                ("https://evil.example/file","redirect_not_allowed"),
                 ("https://example.org/file?token=secret","redirect_not_allowed"),
                 ("https://example.org:8080/file","redirect_not_allowed"),
                 ("https://user:pass@example.org/file","redirect_not_allowed"),
@@ -274,7 +286,7 @@ class ServerTests(unittest.TestCase):
                 conn=mock_conn(302,location)
                 with patch.object(engine,"PinnedHTTPS",return_value=conn) as factory:
                     with self.assertRaisesRegex(engine.ProviderError,"^"+expected+"$"):
-                        engine.fetch(start,Path(tmp)/"blocked",hosts,lambda:None)
+                        engine.fetch(start,Path(tmp)/"blocked",lambda:None)
                     factory.assert_called_once()
                     conn.close.assert_called_once()
                     self.assertFalse((Path(tmp)/"blocked").exists())
@@ -282,7 +294,7 @@ class ServerTests(unittest.TestCase):
             chain=[mock_conn(301,"/hop"+str(i)) for i in range(engine.MAX_REDIRECTS+1)]
             with patch.object(engine,"PinnedHTTPS",side_effect=chain) as factory:
                 with self.assertRaisesRegex(engine.ProviderError,"^redirect_limit$"):
-                    engine.fetch(start,Path(tmp)/"limit",hosts,lambda:None)
+                    engine.fetch(start,Path(tmp)/"limit",lambda:None)
                 self.assertEqual(factory.call_count,engine.MAX_REDIRECTS+1)
 
 
@@ -290,16 +302,15 @@ class ServerTests(unittest.TestCase):
         from server import opds
         from unittest.mock import patch
         import json
-        hosts={"example.org"}
         atom=b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Public domain sample</title><author><name>Author</name></author><link rel="http://opds-spec.org/acquisition/open-access" type="application/epub+zip" href="/sample.epub"/><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="https://blocked.example/a.epub"/></entry></feed>"""
-        result=opds.parse_feed(atom,"https://example.org/opds",hosts)
+        result=opds.parse_feed(atom,"https://example.org/opds")
         self.assertEqual(result["protocol"],"OPDS 1.x")
         self.assertEqual(result["items"][0]["authors"],"Author")
-        self.assertEqual(result["items"][0]["files"],[{"format":"epub","url":"https://example.org/sample.epub"}])
+        self.assertEqual(result["items"][0]["files"],[{"format":"epub","url":"https://example.org/sample.epub"},{"format":"epub","url":"https://blocked.example/a.epub"}])
         feed={"publications":[{"metadata":{"title":"Example","author":[{"name":"Author"}]},"links":[{"rel":["http://opds-spec.org/acquisition/open-access"],"type":"application/epub+zip","href":"/book.epub"}]}]}
-        self.assertEqual(opds.parse_feed(json.dumps(feed).encode(),"https://example.org/opds",hosts)["protocol"],"OPDS 2.0")
+        self.assertEqual(opds.parse_feed(json.dumps(feed).encode(),"https://example.org/opds")["protocol"],"OPDS 2.0")
         with self.assertRaisesRegex(Exception,"invalid_catalog_feed"):
-            opds.parse_feed(b'<!DOCTYPE feed [<!ENTITY x "bad">]><feed>&x;</feed>',"https://example.org",hosts)
+            opds.parse_feed(b'<!DOCTYPE feed [<!ENTITY x "bad">]><feed>&x;</feed>',"https://example.org")
         config=[{"id":"test","name":"Test","url":"https://example.org/opds","search_template":"https://example.org/search?q={searchTerms}"}]
         with patch.dict("os.environ",{"YABOOKS_OPDS_CATALOGS":json.dumps(config)}):
             cat=opds.catalogs()["test"]
@@ -307,7 +318,7 @@ class ServerTests(unittest.TestCase):
             def fake(url):
                 called.append(url)
                 return atom
-            opds.browse(cat,"a & b",hosts,fake)
+            opds.browse(cat,"a & b",fake)
             self.assertEqual(called,["https://example.org/search?q=a%20%26%20b"])
             with tempfile.TemporaryDirectory() as tmp:
                 path=Path(tmp)
@@ -325,7 +336,6 @@ class ServerTests(unittest.TestCase):
         from server import opds,engine
         import json
         cat={"id":"test","url":"https://example.org/opds/root","search_template":""}
-        hosts={"example.org"}
         atom=b'<feed xmlns="http://www.w3.org/2005/Atom"/>'
         root=b'<feed xmlns="http://www.w3.org/2005/Atom"><link rel="search" type="application/opensearchdescription+xml" href="search.xml"/></feed>'
         desc=b'<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/"><Url type="text/html" template="/html?q={searchTerms}"/><Url type="application/atom+xml" template="search?q={searchTerms}&amp;count={count?}"/></OpenSearchDescription>'
@@ -333,10 +343,10 @@ class ServerTests(unittest.TestCase):
         def fetch(url):
             called.append(url)
             return root if url==cat["url"] else desc if url.endswith("/search.xml") else atom
-        self.assertEqual(opds.browse(cat,"a & b",hosts,fetch)["protocol"],"OPDS 1.x")
+        self.assertEqual(opds.browse(cat,"a & b",fetch)["protocol"],"OPDS 1.x")
         self.assertEqual(called,[cat["url"],"https://example.org/opds/search.xml","https://example.org/opds/search?q=a%20%26%20b&count="])
         called.clear()
-        opds.browse({**cat,"search_template":"https://example.org/manual?q={searchTerms}"},"test",hosts,fetch)
+        opds.browse({**cat,"search_template":"https://example.org/manual?q={searchTerms}"},"test",fetch)
         self.assertEqual(called,["https://example.org/manual?q=test"])
         for feed in (
             json.dumps({"links":[{"rel":["search"],"type":"application/opds+json","href":"/find?q={searchTerms}"}]}).encode(),
@@ -357,19 +367,19 @@ class ServerTests(unittest.TestCase):
         def fake(url):
             called.append(url)
             return root
-        result=opds.browse(catalog,"test",{"example.org"},fake)
+        result=opds.browse(catalog,"test",fake)
         token=result["items"][0]["navigation"][0]["token"]
         self.assertNotIn("url",result["items"][0]["navigation"][0])
         self.assertEqual(result["items"][1]["navigation"],[])
         self.assertEqual(result["pages"][0]["rel"],"next")
-        opds.browse(catalog,"",{"example.org"},fake,token=token)
+        opds.browse(catalog,"",fake,token=token)
         self.assertEqual(called[-1],"https://example.org/books?q=test")
         with self.assertRaises(engine.ProviderError):
-            opds.browse(catalog,"",{"example.org"},fake,token="invalid")
+            opds.browse(catalog,"",fake,token="invalid")
         with self.assertRaises(engine.ProviderError):
             opds.read_token({**catalog,"id":"other"},token)
         feed={"navigation":[{"title":"Section","href":"/section","type":"application/opds+json"}],"links":[{"rel":"next","href":"/page2"}]}
-        result=opds.parse_feed(json.dumps(feed).encode(),"https://example.org/opds",{"example.org"})
+        result=opds.parse_feed(json.dumps(feed).encode(),"https://example.org/opds")
         self.assertEqual(result["items"][0]["navigation"][0]["url"],"https://example.org/section")
         self.assertEqual(result["pages"][0]["rel"],"next")
 
@@ -403,7 +413,7 @@ class ServerTests(unittest.TestCase):
                 for mode,expected in (("bearer",{"Authorization":"Bearer key"}),("api_key",{"X-API-Key":"key"})):
                     self.assertEqual(opds.auth_headers({**saved,"auth_type":mode,"auth_secret":"key"},cat["url"]),expected)
                 feed=b'<feed xmlns="http://www.w3.org/2005/Atom"><link rel="search" type="application/atom+xml" href="/search?q={searchTerms}"/><entry><title>Book</title><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="/book.epub"/></entry></feed>'
-                with patch.object(opds,"fetch_feed",return_value=feed) as fetch,patch.dict("os.environ",{"YABOOKS_DIRECT_HOSTS":"example.org"}):
+                with patch.object(opds,"fetch_feed",return_value=feed) as fetch:
                     check=client.post(settings+"/private/test",json={})
                     self.assertEqual(check.status_code,200)
                     self.assertEqual(check.json()["search_mode"],"auto")
@@ -412,7 +422,7 @@ class ServerTests(unittest.TestCase):
                     def read(url,headers):
                         seen.append((url,headers))
                         return feed
-                    result=opds.browse(saved,"test",{"example.org"},read)
+                    result=opds.browse(saved,"test",read)
                     self.assertEqual(len(seen),2)
                     self.assertTrue(all(h==header for _,h in seen))
                     self.assertEqual(result["items"][0]["files"][0]["catalog_id"],"private")
@@ -422,7 +432,7 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(r.json()["catalog_id"],"private")
                 with patch.object(engine,"fetch_one",side_effect=["https://other.example/book.epub",1]) as fetch:
                     with self.assertRaisesRegex(engine.ProviderError,"catalog_auth_origin"):
-                        engine.fetch("https://example.org/book.epub",root/"book",{"example.org","other.example"},lambda:None,catalog=saved)
+                        engine.fetch("https://example.org/book.epub",root/"book",lambda:None,catalog=saved)
                     self.assertEqual(fetch.call_count,1)
                     self.assertEqual(fetch.call_args.kwargs["auth"],header)
 
@@ -619,7 +629,7 @@ class ServerTests(unittest.TestCase):
                 queue.claim(db)
                 queue.finish(db,job["id"],"completed",100)
                 payload={"source_url":url,"format":"epub","provider":"direct","profile_id":"custom"}
-                with patch("server.engine.allowed_hosts",return_value={"example.org"}):
+                with patch("server.engine.Worker.loop",return_value=None):
                     self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,409)
                     self.assertEqual(client.post("/api/v1/downloads",json={**payload,"format":"cbz"}).status_code,422)
                     self.assertEqual(client.post("/api/v1/downloads",json={**payload,"profile_id":"missing"}).status_code,422)
@@ -655,7 +665,7 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(client.get("/api/v1/integration/catalogs",headers=headers).status_code,200)
                 self.assertEqual(client.get("/api/v1/settings/integration",headers=headers).status_code,401)
                 self.assertEqual(client.get("/api/v1/integration/jobs/"+private["id"],headers=headers).status_code,404)
-                with patch("server.engine.allowed_hosts",return_value={"example.org"}):
+                with patch("server.engine.Worker.loop",return_value=None):
                     res=client.post("/api/v1/integration/jobs",headers=headers,json={"source_url":"https://example.org/authorized.epub","title":"Sample","format":"epub","provider":"direct"})
                 self.assertEqual(res.status_code,201)
                 job=res.json()
@@ -709,7 +719,7 @@ class ServerTests(unittest.TestCase):
                             z.writestr("META-INF/container.xml","<container/>")
                         return target.stat().st_size
                     with patch.object(yandex,"fetch",side_effect=fake):
-                        self.assertTrue(engine.Worker(db,set()).run_once())
+                        self.assertTrue(engine.Worker(db).run_once())
                     self.assertEqual(queue.get(db,jid)["status"],"completed")
                     self.assertTrue((path/"results"/(jid+".epub")).exists())
 
@@ -830,7 +840,7 @@ class ServerTests(unittest.TestCase):
                 db=root/"yabooks.sqlite3"
                 job=queue.create(db,"https://books.yandex.ru/books/sample123","Sample","epub","yandex")
                 with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"fetch",side_effect=yandex.AdapterError("encrypted_epub_unsupported")):
-                    self.assertTrue(engine.Worker(db,set()).run_once())
+                    self.assertTrue(engine.Worker(db).run_once())
                 self.assertEqual(queue.get(db,job["id"])["error"],"encrypted_epub_unsupported")
                 self.assertFalse((root/"results"/(job["id"]+".epub")).exists())
 
@@ -2219,7 +2229,7 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(code,0)
                 return target.stat().st_size
             with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"fetch",side_effect=fake_fetch),patch.object(prepare_audio,"validate"),patch.object(prepare_audio,"read_tags",return_value={}):
-                worker=engine.Worker(db,set())
+                worker=engine.Worker(db)
                 self.assertTrue(worker.run_once())
                 paused=queue.get(db,j["id"])
                 self.assertEqual(paused["status"],"paused")
@@ -2235,7 +2245,7 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(queue.get(db,j["id"])["status"],"paused")
                 self.assertEqual((cache/"chapters"/"1.json").read_bytes(),marker_before)
                 self.assertEqual((cache/"chapters"/"1.m4a").stat().st_ino,inode_before)
-                worker=engine.Worker(db,set())
+                worker=engine.Worker(db)
                 queue.transition(db,j["id"],"resume")
                 self.assertTrue(worker.run_once())
                 self.assertEqual(queue.get(db,j["id"])["status"],"completed")

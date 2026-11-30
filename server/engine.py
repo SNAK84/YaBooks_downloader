@@ -1,4 +1,4 @@
-"""Opt-in HTTPS provider for authorized, unencrypted EPUB/CBZ."""
+"""Public HTTPS provider for authorized, unencrypted EPUB/CBZ."""
 import http.client
 import ipaddress
 import logging
@@ -36,17 +36,20 @@ class Interrupted(Exception):
     pass
 
 
-def allowed_hosts():
-    return frozenset(h.strip().lower() for h in os.environ.get("YABOOKS_DIRECT_HOSTS", "").split(",") if h.strip())
-
-
-def check_reference(url, hosts):
+def check_reference(url):
     try:
         u = urlsplit(url)
-        if (u.scheme != "https" or not u.hostname or u.hostname not in hosts
+        if (u.scheme != "https" or not u.hostname
                 or u.username or u.password or u.fragment or u.port not in (None,443)
                 or not u.path.isascii() or any(ord(c)<=32 or ord(c)==127 for c in url)
                 or chr(92) in url):
+            raise ValueError()
+        # Reject non-public IP literals immediately; DNS names are checked at every connection.
+        try:
+            address = ipaddress.ip_address(u.hostname)
+        except ValueError:
+            address = None
+        if address is not None and (not address.is_global or address.is_multicast):
             raise ValueError()
         if u.query:
             pairs = parse_qsl(u.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2, encoding="ascii", errors="strict")
@@ -92,7 +95,7 @@ class PinnedHTTPS(http.client.HTTPSConnection):
         raise ProviderError(error)
 
 
-def fetch(url, target, hosts, check, *, catalog=None):
+def fetch(url, target, check, *, catalog=None):
     deadline = time.monotonic() + 180
     seen = set()
     for hop in range(MAX_REDIRECTS + 1):
@@ -103,9 +106,9 @@ def fetch(url, target, hosts, check, *, catalog=None):
         if catalog is not None:
             from server import opds
             headers=opds.auth_headers(catalog,url)
-            result=fetch_one(url,target,hosts,check,deadline,auth=headers)
+            result=fetch_one(url,target,check,deadline,auth=headers)
         else:
-            result = fetch_one(url, target, hosts, check, deadline)
+            result = fetch_one(url, target, check, deadline)
         if isinstance(result, int):
             return result
         if hop == MAX_REDIRECTS:
@@ -114,8 +117,8 @@ def fetch(url, target, hosts, check, *, catalog=None):
     raise ProviderError("redirect_limit")
 
 
-def fetch_one(url, target, hosts, check, deadline, *, auth=None):
-    u = check_reference(url, hosts)
+def fetch_one(url, target, check, deadline, *, auth=None):
+    u = check_reference(url)
     conn = PinnedHTTPS(u.hostname, timeout=CONNECT_TIMEOUT)
     total = 0
     stage = "connect"
@@ -139,7 +142,7 @@ def fetch_one(url, target, hosts, check, deadline, *, auth=None):
                     raise ProviderError("redirect_invalid")
                 try:
                     next_url = urljoin(url, location)
-                    check_reference(next_url, hosts)
+                    check_reference(next_url)
                 except (ValueError, ProviderError):
                     raise ProviderError("redirect_not_allowed") from None
                 return next_url
@@ -290,9 +293,8 @@ def normalize_epub(path, check):
 
 
 class Worker:
-    def __init__(self, db_path, hosts, fetcher=fetch):
+    def __init__(self, db_path, fetcher=fetch):
         self.db = db_path
-        self.hosts = hosts
         self.fetcher = fetcher
         self.results = db_path.parent / "results"
         self.stop = threading.Event()
@@ -318,7 +320,7 @@ class Worker:
                 self.stop.wait(3)
 
     def run_once(self):
-        providers = (('direct',) if self.hosts else ()) + (('yandex',) if yandex.enabled() else ())
+        providers = ('direct',) + (('yandex',) if yandex.enabled() else ())
         job = queue.claim(self.db,providers,include_local=True)
         if not job:
             return False
@@ -371,7 +373,7 @@ class Worker:
                 else:
                     size=yandex.fetch(job["source_url"],part,check)
             else:
-                check_reference(job["source_url"],self.hosts)
+                check_reference(job["source_url"])
                 if job["format"] not in FORMATS:
                     raise ProviderError("unsupported_format")
                 if job.get("catalog_id"):
@@ -380,9 +382,9 @@ class Worker:
                     if not catalog or not opds.authenticated(catalog):
                         raise ProviderError("catalog_auth_missing")
                     opds.auth_headers(catalog,job["source_url"])
-                    size=fetch(job["source_url"],part,self.hosts,check,catalog=catalog)
+                    size=fetch(job["source_url"],part,check,catalog=catalog)
                 else:
-                    size = self.fetcher(job["source_url"],part,self.hosts,check)
+                    size = self.fetcher(job["source_url"],part,check)
             progress.update(part,{"stage":"validating","bytes_done":size})
             if job["format"] in prepare_audio.FORMATS:
                 prepare_audio.validate(part,job["format"],check,limits=limits)

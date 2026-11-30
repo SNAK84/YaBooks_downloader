@@ -16,7 +16,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.24.1"
+VERSION = "2.0.0-alpha.24.2"
 SCHEMA_VERSION = 13
 
 
@@ -107,7 +107,7 @@ class NewJob(BaseModel):
             if url.scheme != "https" or not url.hostname or url.username or url.password or url.fragment or url.port not in (None, 443):
                 raise ValueError("HTTPS URL without credentials or fragment required")
             if url.query:
-                engine.check_reference(value, engine.allowed_hosts())
+                engine.check_reference(value)
             return urlunsplit(("https", url.netloc.lower(), url.path or "/", url.query, ""))
         except (ValueError, engine.ProviderError):
             raise ValueError("Invalid or disallowed HTTPS URL parameters") from None
@@ -260,7 +260,7 @@ body:has(.workspace)>small{font-size:12px}
  .workspace .profilecard summary{overflow-wrap:anywhere}.workspace .profilecard summary strong{margin-right:12px}.workspace .profilecard summary small{display:block;margin-left:17px;margin-top:3px;opacity:.75}.workspace .profilecard .widefield{grid-column:1/-1}.workspace .profilecard .fieldgrid{margin-top:10px}.workspace .profilecard input:not([type=checkbox]){display:block;width:100%;margin-top:5px}.workspace .subtle{font-size:.85rem;color:var(--accent);border:0;background:transparent}
 @media(max-width:740px){.workspace .layout{display:block}.workspace nav .navlabel{display:none}.workspace nav button{flex:1 1 135px}.workspace #jobs .jobcard{grid-template-columns:64px minmax(0,1fr);gap:10px;padding:10px}.workspace .jobart{width:64px;height:86px}.workspace .inputrow button{width:100%}.workspace .stats{gap:5px}.workspace .stat{padding:8px}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.24.1 · AUTH-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.24.2 · AUTH-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -273,7 +273,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         initialize(db_path)
-        worker = engine.Worker(db_path, engine.allowed_hosts())
+        worker = engine.Worker(db_path)
         worker.start()
         try:
             yield
@@ -317,7 +317,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     def info(request: Request):
         require(request)
         return {"name": "YaBooks Downloader", "version": VERSION,
-                "features": {"downloads": bool(engine.allowed_hosts()), "queue": True, "authentication": True, "bookorbit": integration.export_dir(db_path) is not None}}
+                "features": {"downloads": True, "queue": True, "authentication": True, "bookorbit": integration.export_dir(db_path) is not None}}
 
     @app.post("/api/v1/auth/login")
     def login(request: Request, credentials: Credentials):
@@ -394,7 +394,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
             if job.format not in engine.FORMATS:
                 raise HTTPException(422, "Direct provider supports EPUB and CBZ only")
             try:
-                engine.check_reference(job.source_url, engine.allowed_hosts())
+                engine.check_reference(job.source_url)
             except engine.ProviderError:
                 raise HTTPException(422, "Direct source not allowed") from None
         return queue.create(db_path, job.source_url, job.title.strip(), job.format, job.provider,
@@ -641,7 +641,7 @@ history.replaceState(null,'',location.pathname);
     @app.get("/api/v1/providers")
     def providers(request: Request):
         require(request)
-        return {"direct": {"enabled": bool(engine.allowed_hosts()), "hosts": sorted(engine.allowed_hosts()), "formats": list(engine.FORMATS)}, "yandex":{"enabled":yandex.enabled() and yandex.configured(),"configured":yandex.configured(),"formats":["epub","cbz","m4a","mp3","m4b"]}}
+        return {"direct": {"enabled": True, "formats": list(engine.FORMATS)}, "yandex":{"enabled":yandex.enabled() and yandex.configured(),"configured":yandex.configured(),"formats":["epub","cbz","m4a","mp3","m4b"]}}
 
     @app.get("/api/v1/downloads/{job_id}/file")
     def result_file(request: Request, job_id: str):
@@ -857,7 +857,7 @@ history.replaceState(null,'',location.pathname);
         if catalog is None:
             raise HTTPException(404,"Catalog not found")
         try:
-            return opds.check_connection(catalog,engine.allowed_hosts())
+            return opds.check_connection(catalog)
         except engine.ProviderError as exc:
             raise HTTPException(502,str(exc)) from None
 
@@ -882,7 +882,7 @@ history.replaceState(null,'',location.pathname);
             catalog = opds.saved_catalogs(db_path).get(catalog_id)
             if catalog is None or (external and opds.authenticated(catalog)):
                 raise HTTPException(404, "Catalog not found")
-            return opds.browse(catalog,q.strip(),engine.allowed_hosts(),token=page_token)
+            return opds.browse(catalog,q.strip(),token=page_token)
         except engine.ProviderError as exc:
             raise HTTPException(502,str(exc)) from None
 
