@@ -1726,6 +1726,23 @@ class ServerTests(unittest.TestCase):
                 self.assertIn("/1.m4a",calls[-1])
                 self.assertNotIn("synthetic",(cache/"1.json").read_text())
 
+    def test_completed_job_card_layout(self):
+        from server.dashboard import DASHBOARD
+        result=DASHBOARD.split("function audioResult(",1)[1].split("function audioActions(",1)[0]
+        self.assertIn("audioresultgrid",result)
+        self.assertIn("Изменение размера",result)
+        self.assertIn("Главы и длительность",result)
+        actions=DASHBOARD.split("function audioActions(",1)[1].split("function elapsedText(",1)[0]
+        self.assertIn("actions.append(b)",actions)
+        self.assertIn("actions.append(convert)",actions)
+        self.assertIn("panels.append(panel)",actions)
+        self.assertIn("aria-expanded",actions)
+        self.assertIn("audioActions(j,actions,panels)",DASHBOARD)
+        self.assertIn("summary.textContent='Детали'",DASHBOARD)
+        self.assertNotIn("summary.textContent='Подробнее и действия'",DASHBOARD)
+        self.assertIn("del.className='danger';actions.append(del)",DASHBOARD)
+        self.assertIn("Удалить локальный скачанный файл и запись истории?",DASHBOARD)
+
     def test_audio_result_persistence_and_real_measurements(self):
         from server import prepare_audio as audio,queue,progress
         from server.app import initialize
