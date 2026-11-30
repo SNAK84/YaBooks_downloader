@@ -374,6 +374,58 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(result["pages"][0]["rel"],"next")
 
 
+    def test_authenticated_opds_browse_and_settings(self):
+        from unittest.mock import patch
+        from server import opds,engine
+        import base64
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            db=root/"yabooks.sqlite3"
+            with TestClient(create_app(root)) as client:
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                settings="/api/v1/settings/catalogs"
+                cat={"id":"private","name":"Private","url":"https://example.org/opds",
+                     "search_template":"","auth_type":"basic","auth_user":"reader","auth_secret":"synthetic password"}
+                r=client.post(settings,json={"items":[cat]})
+                self.assertEqual(r.status_code,200)
+                public=r.json()["items"][0]
+                self.assertTrue(public["auth_configured"])
+                self.assertNotIn("synthetic password",r.text)
+                self.assertNotIn("auth_secret",client.get(settings).json()["items"][0])
+                self.assertEqual(client.post(settings,json={"items":[public]}).status_code,200)
+                self.assertEqual(client.post(settings,json={"items":[{**public,"url":"https://other.example/opds"}]}).status_code,422)
+                saved=opds.saved_catalogs(db)["private"]
+                header={"Authorization":"Basic "+base64.b64encode(b"reader:synthetic password").decode()}
+                self.assertEqual(opds.auth_headers(saved,cat["url"]),header)
+                with self.assertRaisesRegex(engine.ProviderError,"catalog_auth_origin"):
+                    opds.auth_headers(saved,"https://other.example/file")
+                for mode,expected in (("bearer",{"Authorization":"Bearer key"}),("api_key",{"X-API-Key":"key"})):
+                    self.assertEqual(opds.auth_headers({**saved,"auth_type":mode,"auth_secret":"key"},cat["url"]),expected)
+                feed=b'<feed xmlns="http://www.w3.org/2005/Atom"><link rel="search" type="application/atom+xml" href="/search?q={searchTerms}"/><entry><title>Book</title><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="/book.epub"/></entry></feed>'
+                with patch.object(opds,"fetch_feed",return_value=feed) as fetch,patch.dict("os.environ",{"YABOOKS_DIRECT_HOSTS":"example.org"}):
+                    check=client.post(settings+"/private/test",json={})
+                    self.assertEqual(check.status_code,200)
+                    self.assertEqual(check.json()["search_mode"],"auto")
+                    fetch.assert_called_with(cat["url"],header)
+                    seen=[]
+                    def read(url,headers):
+                        seen.append((url,headers))
+                        return feed
+                    result=opds.browse(saved,"test",{"example.org"},read)
+                    self.assertEqual(len(seen),2)
+                    self.assertTrue(all(h==header for _,h in seen))
+                    self.assertEqual(result["items"][0]["files"][0]["catalog_id"],"private")
+                    r=client.post("/api/v1/downloads",json={"source_url":"https://example.org/book.epub","title":"Book","format":"epub","provider":"direct","catalog_id":"private"})
+                    self.assertEqual(r.status_code,201)
+                    self.assertNotIn("synthetic password",r.text)
+                    self.assertEqual(r.json()["catalog_id"],"private")
+                with patch.object(engine,"fetch_one",side_effect=["https://other.example/book.epub",1]) as fetch:
+                    with self.assertRaisesRegex(engine.ProviderError,"catalog_auth_origin"):
+                        engine.fetch("https://example.org/book.epub",root/"book",{"example.org","other.example"},lambda:None,catalog=saved)
+                    self.assertEqual(fetch.call_count,1)
+                    self.assertEqual(fetch.call_args.kwargs["auth"],header)
+
     def test_catalog_settings_persist_and_validate(self):
         from unittest.mock import patch
         import json
@@ -1260,7 +1312,7 @@ class ServerTests(unittest.TestCase):
                 conn.execute("ALTER TABLE jobs DROP COLUMN audio_vbr")
                 conn.execute("PRAGMA user_version=7")
             initialize(db)
-            self.assertEqual(SCHEMA_VERSION,12)
+            self.assertEqual(SCHEMA_VERSION,13)
             self.assertEqual(queue.get(db,old["id"])["audio_bitrate"],96)
             self.assertEqual(queue.get(db,old["id"])["audio_vbr"],"off")
             data={"source_url":"https://books.yandex.ru/audiobooks/sample123","format":"m4a","provider":"yandex","audio_vbr":"high"}

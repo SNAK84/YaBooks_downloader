@@ -92,7 +92,7 @@ class PinnedHTTPS(http.client.HTTPSConnection):
         raise ProviderError(error)
 
 
-def fetch(url, target, hosts, check):
+def fetch(url, target, hosts, check, *, catalog=None):
     deadline = time.monotonic() + 180
     seen = set()
     for hop in range(MAX_REDIRECTS + 1):
@@ -100,7 +100,12 @@ def fetch(url, target, hosts, check):
         if url in seen:
             raise ProviderError("redirect_loop")
         seen.add(url)
-        result = fetch_one(url, target, hosts, check, deadline)
+        if catalog is not None:
+            from server import opds
+            headers=opds.auth_headers(catalog,url)
+            result=fetch_one(url,target,hosts,check,deadline,auth=headers)
+        else:
+            result = fetch_one(url, target, hosts, check, deadline)
         if isinstance(result, int):
             return result
         if hop == MAX_REDIRECTS:
@@ -109,7 +114,7 @@ def fetch(url, target, hosts, check):
     raise ProviderError("redirect_limit")
 
 
-def fetch_one(url, target, hosts, check, deadline):
+def fetch_one(url, target, hosts, check, deadline, *, auth=None):
     u = check_reference(url, hosts)
     conn = PinnedHTTPS(u.hostname, timeout=CONNECT_TIMEOUT)
     total = 0
@@ -118,7 +123,7 @@ def fetch_one(url, target, hosts, check, deadline):
         check()
         if time.monotonic() >= deadline:
             raise ProviderError("timeout")
-        conn.request("GET",(u.path or "/")+("?" + u.query if u.query else ""),headers={"Accept-Encoding":"identity","User-Agent":"YaBooks-Direct/1"})
+        conn.request("GET",(u.path or "/")+("?" + u.query if u.query else ""),headers={"Accept-Encoding":"identity","User-Agent":"YaBooks-Direct/1",**(auth or {})})
         stage = "response"
         if conn.sock is not None:
             conn.sock.settimeout(RESPONSE_TIMEOUT)
@@ -369,7 +374,15 @@ class Worker:
                 check_reference(job["source_url"],self.hosts)
                 if job["format"] not in FORMATS:
                     raise ProviderError("unsupported_format")
-                size = self.fetcher(job["source_url"],part,self.hosts,check)
+                if job.get("catalog_id"):
+                    from server import opds
+                    catalog=opds.saved_catalogs(self.db).get(job["catalog_id"])
+                    if not catalog or not opds.authenticated(catalog):
+                        raise ProviderError("catalog_auth_missing")
+                    opds.auth_headers(catalog,job["source_url"])
+                    size=fetch(job["source_url"],part,self.hosts,check,catalog=catalog)
+                else:
+                    size = self.fetcher(job["source_url"],part,self.hosts,check)
             progress.update(part,{"stage":"validating","bytes_done":size})
             if job["format"] in prepare_audio.FORMATS:
                 prepare_audio.validate(part,job["format"],check,limits=limits)

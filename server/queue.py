@@ -32,7 +32,7 @@ def migrate(db):
         db.execute("INSERT INTO jobs(id,source_url,title,format,status,created_at,updated_at) SELECT id,source_url,title,format,status,created_at,updated_at FROM jobs_legacy")
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS jobs_active_unique ON jobs(source_url,format) WHERE status IN ('queued','paused','running')")
     cols = {r[1] for r in db.execute("PRAGMA table_info(jobs)")}
-    for column in ("book_title", "authors", "series", "series_index", "audio_result"):
+    for column in ("book_title", "authors", "series", "series_index", "audio_result", "catalog_id"):
         if column not in cols:
             db.execute("ALTER TABLE jobs ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''")
     for column,definition in (("audio_quality","TEXT NOT NULL DEFAULT 'max'"),("audio_bitrate","INTEGER NOT NULL DEFAULT 0"),("batch_id","TEXT NOT NULL DEFAULT ''"),("audio_vbr","TEXT NOT NULL DEFAULT 'off'"),("source_job_id","TEXT NOT NULL DEFAULT ''"),("result_dir","TEXT NOT NULL DEFAULT ''"),("work_dir","TEXT NOT NULL DEFAULT ''"),("elapsed_ms","INTEGER NOT NULL DEFAULT 0"),("restart_pending","INTEGER NOT NULL DEFAULT 0")):
@@ -52,7 +52,7 @@ def connect(path):
     return db
 
 
-def create(path, source_url, title, format, provider='pending', skip_completed=False, integration=False, audio_quality='max', audio_bitrate=0, batch_id='', audio_vbr="off"):
+def create(path, source_url, title, format, provider='pending', skip_completed=False, integration=False, audio_quality='max', audio_bitrate=0, batch_id='', audio_vbr="off", catalog_id=""):
     now = int(time.time())
     job_id = str(uuid4())
     try:
@@ -60,8 +60,8 @@ def create(path, source_url, title, format, provider='pending', skip_completed=F
             db.execute("BEGIN IMMEDIATE")
             if skip_completed and db.execute("SELECT 1 FROM jobs WHERE source_url=? AND format=? AND provider=? AND status='completed' LIMIT 1", (source_url,format,provider)).fetchone():
                 raise HTTPException(409, "Completed job already exists")
-            db.execute("INSERT INTO jobs(id,source_url,title,format,status,created_at,updated_at,provider,audio_quality,audio_bitrate,batch_id,audio_vbr) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (job_id, source_url, title, format, "queued", now, now, provider,audio_quality,audio_bitrate,batch_id,audio_vbr))
+            db.execute("INSERT INTO jobs(id,source_url,title,format,status,created_at,updated_at,provider,audio_quality,audio_bitrate,batch_id,audio_vbr,catalog_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (job_id, source_url, title, format, "queued", now, now, provider,audio_quality,audio_bitrate,batch_id,audio_vbr,catalog_id))
             if integration:
                 db.execute("INSERT INTO integration_jobs VALUES (?)",(job_id,))
             return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())

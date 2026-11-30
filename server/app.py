@@ -16,8 +16,8 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.24"
-SCHEMA_VERSION = 12
+VERSION = "2.0.0-alpha.24.1"
+SCHEMA_VERSION = 13
 
 
 def connect(path: Path):
@@ -29,7 +29,7 @@ def initialize(path: Path) -> None:
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, SCHEMA_VERSION):
+        if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, SCHEMA_VERSION):
             raise RuntimeError("Unsupported database schema")
         db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", ("instance_id", str(uuid4())))
@@ -38,7 +38,7 @@ def initialize(path: Path) -> None:
         opds.seed_catalogs(db)
         profiles.seed(db)
         integration.migrate(db)
-        db.execute("PRAGMA user_version = 12")
+        db.execute("PRAGMA user_version = 13")
 
 
 def readiness(path: Path) -> bool:
@@ -65,6 +65,9 @@ class CatalogConfig(BaseModel):
     name: str = Field(min_length=1,max_length=100)
     url: str = Field(min_length=1,max_length=4096)
     search_template: str = Field(default="",max_length=4096)
+    auth_type: Literal["none","basic","bearer","api_key"] = "none"
+    auth_user: str = Field(default="",max_length=256)
+    auth_secret: str = Field(default="",max_length=2048)
 
 
 class CatalogSettings(BaseModel):
@@ -85,6 +88,7 @@ class NewJob(BaseModel):
     audio_bitrate: Literal[0,64,96,128,160,192,256,320] = 0
     audio_vbr: Literal["off","highest","high","balanced","compact","smallest"] = "off"
     profile_id: str | None = Field(default=None, max_length=40)
+    catalog_id: str = Field(default="",max_length=40)
 
     @model_validator(mode="after")
     def audio_encoding(self):
@@ -256,7 +260,7 @@ body:has(.workspace)>small{font-size:12px}
  .workspace .profilecard summary{overflow-wrap:anywhere}.workspace .profilecard summary strong{margin-right:12px}.workspace .profilecard summary small{display:block;margin-left:17px;margin-top:3px;opacity:.75}.workspace .profilecard .widefield{grid-column:1/-1}.workspace .profilecard .fieldgrid{margin-top:10px}.workspace .profilecard input:not([type=checkbox]){display:block;width:100%;margin-top:5px}.workspace .subtle{font-size:.85rem;color:var(--accent);border:0;background:transparent}
 @media(max-width:740px){.workspace .layout{display:block}.workspace nav .navlabel{display:none}.workspace nav button{flex:1 1 135px}.workspace #jobs .jobcard{grid-template-columns:64px minmax(0,1fr);gap:10px;padding:10px}.workspace .jobart{width:64px;height:86px}.workspace .inputrow button{width:100%}.workspace .stats{gap:5px}.workspace .stat{padding:8px}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.24 · AUTH-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.24.1 · AUTH-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -367,6 +371,16 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
                     raise yandex.AdapterError("yandex_invalid_reference")
             except yandex.AdapterError:
                 raise HTTPException(422,"Invalid Yandex book URL") from None
+        if job.catalog_id:
+            if external or job.provider!="direct":
+                raise HTTPException(422,"Invalid catalog job")
+            catalog=opds.saved_catalogs(db_path).get(job.catalog_id)
+            if not catalog or not opds.authenticated(catalog):
+                raise HTTPException(422,"catalog_auth_missing")
+            try:
+                opds.auth_headers(catalog,job.source_url)
+            except engine.ProviderError as exc:
+                raise HTTPException(422,str(exc)) from None
         preset = None
         if job.profile_id is not None:
             preset = next((p for p in profiles.load(db_path).items if p.id == job.profile_id), None)
@@ -385,7 +399,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
                 raise HTTPException(422, "Direct source not allowed") from None
         return queue.create(db_path, job.source_url, job.title.strip(), job.format, job.provider,
                             skip_completed=skip_completed or bool(preset and preset.skip_completed), integration=external,
-                            audio_quality=job.audio_quality,audio_bitrate=job.audio_bitrate,batch_id=batch_id,audio_vbr=job.audio_vbr)
+                            audio_quality=job.audio_quality,audio_bitrate=job.audio_bitrate,batch_id=batch_id,audio_vbr=job.audio_vbr,catalog_id=job.catalog_id)
 
     @app.post("/api/v1/yandex/collection")
     def collection(request: Request, body: YandexInspect):
@@ -793,12 +807,12 @@ history.replaceState(null,'',location.pathname);
     @app.get("/api/v1/integration/catalogs")
     def external_catalogs(request: Request):
         integration.require_key(db_path,request.headers.get("authorization"))
-        return catalog_list_data()
+        return catalog_list_data(external=True)
 
     @app.get("/api/v1/integration/catalogs/{catalog_id}/books")
     def external_search(request: Request,catalog_id: str,q: str=Query("",max_length=200),page_token: str | None=Query(None,max_length=12000)):
         integration.require_key(db_path,request.headers.get("authorization"))
-        return catalog_books_data(catalog_id,q,page_token)
+        return catalog_books_data(catalog_id,q,page_token,external=True)
 
     @app.post("/api/v1/integration/jobs",status_code=201)
     def external_create(request: Request,job: NewJob):
@@ -824,7 +838,7 @@ history.replaceState(null,'',location.pathname);
     @app.get("/api/v1/settings/catalogs")
     def get_catalog_settings(request: Request):
         require(request)
-        return {"items":list(opds.saved_catalogs(db_path).values())}
+        return {"items":[opds.public_catalog(c) for c in opds.saved_catalogs(db_path).values()]}
 
     @app.post("/api/v1/settings/catalogs")
     def set_catalog_settings(request: Request, settings: CatalogSettings):
@@ -835,14 +849,26 @@ history.replaceState(null,'',location.pathname);
         except engine.ProviderError as exc:
             raise HTTPException(422,str(exc)) from None
 
+    @app.post("/api/v1/settings/catalogs/{catalog_id}/test")
+    def test_catalog(request: Request,catalog_id: str):
+        require(request)
+        require_json(request)
+        catalog=opds.saved_catalogs(db_path).get(catalog_id)
+        if catalog is None:
+            raise HTTPException(404,"Catalog not found")
+        try:
+            return opds.check_connection(catalog,engine.allowed_hosts())
+        except engine.ProviderError as exc:
+            raise HTTPException(502,str(exc)) from None
+
     @app.get("/api/v1/catalogs")
     def catalog_list(request: Request):
         require(request)
         return catalog_list_data()
 
-    def catalog_list_data():
+    def catalog_list_data(external=False):
         try:
-            return {"items":[{"id":c["id"],"name":c["name"],"search":True,"search_mode":"manual" if c["search_template"] else "auto"} for c in opds.saved_catalogs(db_path).values()]}
+            return {"items":[{"id":c["id"],"name":c["name"],"search":True,"search_mode":"manual" if c["search_template"] else "auto"} for c in opds.saved_catalogs(db_path).values() if not external or not opds.authenticated(c)]}
         except engine.ProviderError as exc:
             raise HTTPException(503, str(exc)) from None
 
@@ -851,10 +877,10 @@ history.replaceState(null,'',location.pathname);
         require(request)
         return catalog_books_data(catalog_id,q,page_token)
 
-    def catalog_books_data(catalog_id,q,page_token):
+    def catalog_books_data(catalog_id,q,page_token,external=False):
         try:
             catalog = opds.saved_catalogs(db_path).get(catalog_id)
-            if catalog is None:
+            if catalog is None or (external and opds.authenticated(catalog)):
                 raise HTTPException(404, "Catalog not found")
             return opds.browse(catalog,q.strip(),engine.allowed_hosts(),token=page_token)
         except engine.ProviderError as exc:

@@ -56,7 +56,22 @@ def catalogs(raw=None):
             if template:
                 if template.count("{searchTerms}")!=1 or catalog_url(template.replace("{searchTerms}","test")).hostname!=host:
                     raise ValueError()
-            result[key]={"id":key,"name":name,"url":root,"search_template":template}
+            config={"id":key,"name":name,"url":root,"search_template":template}
+            mode=item.get("auth_type","none")
+            if mode not in ("none","basic","bearer","api_key"):
+                raise ValueError()
+            if mode!="none":
+                user=item.get("auth_user","") if mode=="basic" else ""
+                secret=item.get("auth_secret","")
+                if not isinstance(user,str) or not isinstance(secret,str) or not 1<=len(secret)<=2048:
+                    raise ValueError()
+                if mode=="basic":
+                    if not 1<=len(user)<=256 or ":" in user or any(ord(c)<32 or ord(c)==127 for c in user+secret):
+                        raise ValueError()
+                elif not re.fullmatch(r"[!-~]{1,2048}",secret):
+                    raise ValueError()
+                config.update(auth_type=mode,auth_user=user,auth_secret=secret)
+            result[key]=config
         return result
     except (ValueError,TypeError,KeyError,engine.ProviderError):
         raise engine.ProviderError("invalid_catalog_configuration") from None
@@ -79,18 +94,59 @@ def saved_catalogs(path):
     return catalogs(json.loads(row[0])) if row else catalogs()
 
 
+def public_catalog(catalog):
+    result={k:v for k,v in catalog.items() if k!="auth_secret"}
+    if catalog.get("auth_type","none")!="none":
+        result["auth_configured"]=bool(catalog.get("auth_secret"))
+    return result
+
+
+def authenticated(catalog):
+    return catalog.get("auth_type","none")!="none"
+
+
+def auth_headers(catalog,url):
+    if not authenticated(catalog):
+        return {}
+    if catalog_url(url).hostname!=catalog_url(catalog["url"]).hostname:
+        raise engine.ProviderError("catalog_auth_origin")
+    mode=catalog["auth_type"]
+    secret=catalog["auth_secret"]
+    if mode=="basic":
+        value=base64.b64encode((catalog["auth_user"]+":"+secret).encode("utf-8")).decode("ascii")
+        return {"Authorization":"Basic "+value}
+    if mode=="bearer":
+        return {"Authorization":"Bearer "+secret}
+    return {"X-API-Key":secret}
+
+
 def save_catalogs(path, raw):
-    validated = list(catalogs(raw).values())
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("SELECT value FROM metadata WHERE key='opds_catalogs'").fetchone()
+        old=catalogs(json.loads(row[0])) if row else {}
+        merged=[]
+        for item in raw:
+            item=dict(item)
+            previous=old.get(item.get("id"),{})
+            mode=item.get("auth_type","none")
+            if mode!="none" and not item.get("auth_secret"):
+                if (previous.get("auth_type")!=mode or
+                    previous.get("auth_user","")!=(item.get("auth_user","") if mode=="basic" else "") or
+                    catalog_url(previous.get("url","")).hostname!=catalog_url(item["url"]).hostname):
+                    raise engine.ProviderError("invalid_catalog_configuration")
+                item["auth_secret"]=previous.get("auth_secret","")
+            merged.append(item)
+        validated=list(catalogs(merged).values())
         db.execute("INSERT OR REPLACE INTO metadata VALUES (?,?)", ("opds_catalogs", json.dumps(validated,ensure_ascii=False)))
-    return validated
+    return [public_catalog(c) for c in validated]
 
 
-def fetch_feed(url):
+def fetch_feed(url,headers=None):
     host = catalog_url(url).hostname
     for attempt in range(2):
         try:
-            return fetch_feed_once(url)
+            return fetch_feed_once(url,headers) if headers else fetch_feed_once(url)
         except engine.ProviderError as exc:
             LOG.warning("OPDS host=%s attempt=%s code=%s", host, attempt+1, str(exc))
             if attempt or str(exc) not in TRANSIENT_ERRORS:
@@ -98,12 +154,12 @@ def fetch_feed(url):
             time.sleep(2)
 
 
-def fetch_feed_once(url):
+def fetch_feed_once(url,auth=None):
     u = catalog_url(url)
     conn = engine.PinnedHTTPS(u.hostname,timeout=CATALOG_CONNECT_TIMEOUT)
     stage = "connect"
     try:
-        conn.request("GET",(u.path or "/")+("?" + u.query if u.query else ""),headers={"Accept":"application/atom+xml, application/opds+json, application/json, application/opensearchdescription+xml","Accept-Encoding":"identity","User-Agent":"YaBooks-OPDS/1"})
+        conn.request("GET",(u.path or "/")+("?" + u.query if u.query else ""),headers={"Accept":"application/atom+xml, application/opds+json, application/json, application/opensearchdescription+xml","Accept-Encoding":"identity","User-Agent":"YaBooks-OPDS/1",**(auth or {})})
         stage = 'response'
         if conn.sock is not None:
             conn.sock.settimeout(CATALOG_READ_TIMEOUT)
@@ -316,6 +372,10 @@ def discover_search(catalog,query,fetcher):
 
 
 def browse(catalog, query, hosts, fetcher=fetch_feed, token=None):
+    if authenticated(catalog):
+        original_fetcher=fetcher
+        def fetcher(url):
+            return original_fetcher(url,auth_headers(catalog,url))
     url=catalog["url"]
     if token:
         if query:
@@ -327,6 +387,30 @@ def browse(catalog, query, hosts, fetcher=fetch_feed, token=None):
         else:
             url=discover_search(catalog,query,fetcher)
     result=parse_feed(fetcher(url),url,hosts)
+    if authenticated(catalog):
+        # Credentials and authenticated acquisition remain on the configured origin.
+        for item in result["items"]:
+            item["files"]=[f for f in item["files"] if catalog_url(f["url"]).hostname==catalog_url(catalog["url"]).hostname]
+            for f in item["files"]:
+                f["catalog_id"]=catalog["id"]
     for n in result["pages"]+[n for item in result["items"] for n in item["navigation"]]:
         n["token"]=make_token(catalog["id"],n.pop("url"))
     return result
+
+
+def check_connection(catalog,hosts):
+    def fetch(url):
+        return fetch_feed(url,auth_headers(catalog,url))
+    raw=fetch(catalog["url"])
+    result=parse_feed(raw,catalog["url"],hosts)
+    search="manual" if catalog["search_template"] else "unavailable"
+    if search!="manual":
+        try:
+            discover_search(catalog,"test",lambda url:raw if url==catalog["url"] else fetch(url))
+            search="auto"
+        except engine.ProviderError as exc:
+            if str(exc)!="catalog_search_not_configured":
+                raise
+    return {"protocol":result["protocol"],"items":len(result["items"]),
+            "search_mode":search,"authenticated":authenticated(catalog),
+            "download_host_allowed":catalog_url(catalog["url"]).hostname in hosts}
