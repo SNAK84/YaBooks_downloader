@@ -1,0 +1,2 @@
+# alpha.20.1 — collection slug and batch selection
+Use the original CLI slug extraction rule for author and series references. Select all returned series entries by default, allow deselection, show selection count; keep explicit authorized export confirmation and batch duplicate checks. Correct format inference for wrapped resources and query-relative pagination. Distinguish invalid metadata, 404, 429 and redirects. Existing 200-item cap retained and labeled. Synthetic HTTP tests; live provider response pending. No schema change.

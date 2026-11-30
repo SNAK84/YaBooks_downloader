@@ -44,6 +44,11 @@ class AdapterError(Exception):
     pass
 
 
+def slug_id(value):
+    candidate=value.rsplit("-",1)[-1]
+    return candidate if "-" in value and 6<=len(candidate)<=12 else value
+
+
 def reference(url):
     try:
         u = urlsplit(url)
@@ -53,8 +58,7 @@ def reference(url):
         if not match:
             raise ValueError()
         value = match.group(1)
-        candidate = value.rsplit("-",1)[-1]
-        return candidate if "-" in value and 6 <= len(candidate) <= 12 else value
+        return slug_id(value)
     except ValueError:
         raise AdapterError("yandex_invalid_reference") from None
 
@@ -228,20 +232,21 @@ def inspect_collection(url,transport=None):
         raise AdapterError("yandex_invalid_reference") from None
     if not enabled():
         raise AdapterError("yandex_not_configured")
-    kind,uid=m.groups()
+    kind,raw_uid=m.groups()
+    uid=slug_id(raw_uid)
     base="https://api.bookmate.yandex.net/api/v5/"
     items=[]
     seen=set()
     limited=False
     def clean(value):
         return "".join(ch for ch in value if ch.isprintable())[:300] if isinstance(value,str) else ""
-    def append(row,default):
+    def append(row,default,index):
         if not isinstance(row,dict):
             return
         resource=row.get("resource") or row.get("book") or row.get("audiobook") or row.get("comicbook") or row
         if not isinstance(resource,dict):
             return
-        typ=row.get("resource_type",default)
+        typ=row.get("resource_type") or next((k for k in ("book","audiobook","comicbook") if isinstance(row.get(k),dict)),default)
         plural={"book":"books","audiobook":"audiobooks","comicbook":"comicbooks"}.get(typ)
         ident=resource.get("uuid")
         if not plural or not isinstance(ident,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}",ident) or (typ,ident) in seen:
@@ -249,7 +254,7 @@ def inspect_collection(url,transport=None):
         seen.add((typ,ident))
         items.append({"source_url":"https://books.yandex.ru/"+plural+"/"+ident,"title":clean(resource.get("title")) or ident,
                       "format":{"book":"epub","audiobook":"audio","comicbook":"cbz"}[typ],
-                      "position":clean(str(row.get("position_label") or row.get("position") or ""))})
+                      "position":clean(str(row.get("position_label") or row.get("position") or (index if kind=="series" else "")))})
     token=read_token()
     try:
         with httpx.Client(timeout=httpx.Timeout(15,connect=5),follow_redirects=False,trust_env=False,transport=transport,
@@ -267,6 +272,12 @@ def inspect_collection(url,transport=None):
                     with client.stream("GET",next_url) as response:
                         if response.status_code in (401,403):
                             raise AdapterError("yandex_auth_required" if response.status_code==401 else "yandex_forbidden")
+                        if response.status_code==404:
+                            raise AdapterError("yandex_collection_not_found")
+                        if response.status_code==429:
+                            raise AdapterError("yandex_rate_limit")
+                        if 300<=response.status_code<400:
+                            raise AdapterError("yandex_http_redirect")
                         response.raise_for_status()
                         raw=bytearray()
                         for chunk in response.iter_bytes(65536):
@@ -274,20 +285,20 @@ def inspect_collection(url,transport=None):
                             if len(raw)>MAX_METADATA*4:
                                 raise AdapterError("yandex_invalid_metadata")
                     data=json.loads(raw)
-                    rows=data.get(key,[]) if isinstance(data,dict) else None
+                    rows=data.get(key) if isinstance(data,dict) else None
                     if not isinstance(rows,list):
                         raise AdapterError("yandex_invalid_metadata")
                     before=len(items)
-                    for row in rows:
+                    for index,row in enumerate(rows,start=before+1):
                         if len(items)>=200:
                             limited=True
                             break
-                        append(row,default)
+                        append(row,default,index)
                     if not rows or before==len(items):
                         break
                     nxt=data.get("next_page") or data.get("next")
                     if isinstance(nxt,str) and nxt:
-                        candidate=urljoin(base,nxt)
+                        candidate=urljoin(next_url,nxt) if nxt.startswith("?") else urljoin(base,nxt)
                         parsed=urlsplit(candidate)
                         if parsed.scheme!="https" or parsed.hostname!="api.bookmate.yandex.net" or parsed.port not in (None,443) or parsed.username or parsed.password or parsed.fragment or parsed.path!="/api/v5/"+endpoint:
                             raise AdapterError("yandex_invalid_metadata")
@@ -298,8 +309,10 @@ def inspect_collection(url,transport=None):
                         break
                 else:
                     limited=True
-    except (httpx.HTTPError,OSError,ValueError,TypeError):
+    except (httpx.HTTPError,OSError):
         raise AdapterError("yandex_network_error") from None
+    except (ValueError,TypeError):
+        raise AdapterError("yandex_invalid_metadata") from None
     return {"items":items,"limited":limited,"kind":kind}
 
 

@@ -1755,3 +1755,41 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(view["stage_eta_seconds"],20)
                 finally:
                     progress.end(part)
+
+
+    def test_collection_slug_and_series_pagination(self):
+        import httpx
+        from unittest.mock import patch
+        from server import yandex
+        calls=[]
+        def response(request):
+            calls.append(str(request.url))
+            self.assertEqual(request.url.path,"/api/v5/series/vCglej1S/parts")
+            if request.url.params.get("page")=="2":
+                return httpx.Response(200,json={"parts":[{"comicbook":{"uuid":"comic123","title":"Comic"}}]})
+            return httpx.Response(200,json={"parts":[{"audiobook":{"uuid":"audio123","title":"Audio"}},{"resource_type":"book","resource":{"uuid":"book123","title":"Book"}}],"next_page":"?per_page=50&page=2"})
+        with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"read_token",return_value="synthetic"):
+            result=yandex.inspect_collection("https://books.yandex.ru/series/luna-84-vCglej1S",httpx.MockTransport(response))
+            self.assertEqual(len(calls),2)
+            self.assertEqual([x["format"] for x in result["items"]],["audio","epub","cbz"])
+            self.assertEqual([x["position"] for x in result["items"]],["1","2","3"])
+            self.assertFalse(result["limited"])
+            for status,code in ((404,"yandex_collection_not_found"),(429,"yandex_rate_limit"),(302,"yandex_http_redirect")):
+                with self.assertRaisesRegex(yandex.AdapterError,code):
+                    yandex.inspect_collection("https://books.yandex.ru/series/luna-84-vCglej1S",httpx.MockTransport(lambda r:httpx.Response(status)))
+            with self.assertRaisesRegex(yandex.AdapterError,"yandex_invalid_metadata"):
+                yandex.inspect_collection("https://books.yandex.ru/series/luna-84-vCglej1S",httpx.MockTransport(lambda r:httpx.Response(200,json={"unexpected":[]})))
+
+    def test_collection_author_slug_and_select_all_ui(self):
+        import httpx
+        from unittest.mock import patch
+        from server import yandex
+        from server.dashboard import DASHBOARD
+        def response(request):
+            self.assertTrue(request.url.path.startswith("/api/v5/authors/author123/"))
+            key=request.url.path.rsplit("/",1)[-1]
+            return httpx.Response(200,json={key:[]})
+        with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"read_token",return_value="synthetic"):
+            self.assertEqual(yandex.inspect_collection("https://books.yandex.ru/authors/name-author123",httpx.MockTransport(response))["items"],[])
+        self.assertIn("check.checked=d.kind==='series'",DASHBOARD)
+        self.assertIn("updateSelected()",DASHBOARD)
