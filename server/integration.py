@@ -56,7 +56,13 @@ def export_dir(db_path=None):
     if db_path is None:
         return Path("/bookorbit-drop") if os.environ.get("YABOOKS_EXPORT_ENABLED","0")=="1" else None
     value=storage.load(db_path).export
-    return storage.directory(db_path,value) if value else None
+    if not value:
+        return None
+    try:
+        dest=storage.directory(db_path,value)
+        return dest if dest.is_dir() else None
+    except storage.StorageError:
+        return None
 
 
 def export_status(path, job_id):
