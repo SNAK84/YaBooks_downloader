@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from server import auth, queue, engine, opds, metadata, covers, profiles, integration
+from server import auth, queue, engine, opds, metadata, covers, profiles, integration, yandex
 from server.dashboard import DASHBOARD
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -15,8 +15,8 @@ from pydantic import field_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.9"
-SCHEMA_VERSION = 5
+VERSION = "2.0.0-alpha.10"
+SCHEMA_VERSION = 6
 
 
 def connect(path: Path):
@@ -28,7 +28,7 @@ def initialize(path: Path) -> None:
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1, 2, 3, 4, SCHEMA_VERSION):
+        if version not in (0, 1, 2, 3, 4, 5, SCHEMA_VERSION):
             raise RuntimeError("Unsupported database schema")
         db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", ("instance_id", str(uuid4())))
@@ -37,7 +37,7 @@ def initialize(path: Path) -> None:
         opds.seed_catalogs(db)
         profiles.seed(db)
         integration.migrate(db)
-        db.execute("PRAGMA user_version = 5")
+        db.execute("PRAGMA user_version = 6")
 
 
 def readiness(path: Path) -> bool:
@@ -74,7 +74,8 @@ class NewJob(BaseModel):
     source_url: str = Field(min_length=1, max_length=2048)
     title: str = Field(default="", max_length=300)
     format: Literal["epub", "cbz", "m4a", "mp3", "m4b"]
-    provider: Literal["pending", "direct"] = "pending"
+    provider: Literal["pending", "direct", "yandex"] = "pending"
+    export_authorized: bool = False
     profile_id: str | None = Field(default=None, max_length=40)
 
     @field_validator("source_url")
@@ -128,7 +129,7 @@ body:has(.workspace)>section{padding:0;border:0}
 .workspace strong,.workspace small{overflow-wrap:anywhere}
 @media(max-width:740px){body:has(.workspace){margin:12px auto;padding:0 12px}.workspace .layout{display:block}.workspace nav{position:static;display:flex;flex-wrap:wrap;margin-bottom:12px}.workspace nav button{flex:1 1 100px;text-align:center}.workspace section,.workspace .panel{padding:12px}.workspace #jobs img{max-width:80px!important}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.9 · BOOKORBIT-001</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.10 · YANDEX-001</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -218,6 +219,13 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         return create_job(job)
 
     def create_job(job, external=False):
+        if job.provider=="yandex":
+            if external or not job.export_authorized or job.format!="epub" or not yandex.enabled() or not yandex.configured():
+                raise HTTPException(422,"Yandex source unavailable or export not authorized")
+            try:
+                yandex.reference(job.source_url)
+            except yandex.AdapterError:
+                raise HTTPException(422,"Invalid Yandex book URL") from None
         preset = None
         if job.profile_id is not None:
             preset = next((p for p in profiles.load(db_path).items if p.id == job.profile_id), None)
@@ -251,7 +259,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     @app.get("/api/v1/providers")
     def providers(request: Request):
         require(request)
-        return {"direct": {"enabled": bool(engine.allowed_hosts()), "hosts": sorted(engine.allowed_hosts()), "formats": list(engine.FORMATS)}}
+        return {"direct": {"enabled": bool(engine.allowed_hosts()), "hosts": sorted(engine.allowed_hosts()), "formats": list(engine.FORMATS)}, "yandex":{"enabled":yandex.enabled() and yandex.configured(),"formats":["epub"]}}
 
     @app.get("/api/v1/downloads/{job_id}/file")
     def result_file(request: Request, job_id: str):

@@ -11,7 +11,7 @@ import time
 import zipfile
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit, parse_qsl, urljoin
-from server import queue, metadata
+from server import queue, metadata, yandex
 
 LOG = logging.getLogger(__name__)
 MAX_BYTES = 100 * 1024 * 1024
@@ -219,7 +219,7 @@ class Worker:
     def start(self):
         self.results.mkdir(mode=0o700,exist_ok=True)
         queue.recover(self.db)
-        if self.hosts:
+        if self.hosts or yandex.enabled():
             self.thread.start()
 
     def close(self):
@@ -237,7 +237,8 @@ class Worker:
                 self.stop.wait(3)
 
     def run_once(self):
-        job = queue.claim(self.db)
+        providers = ('direct',) + (('yandex',) if yandex.enabled() else ())
+        job = queue.claim(self.db,providers)
         if not job:
             return False
         jid = job["id"]
@@ -251,10 +252,15 @@ class Worker:
         try:
             part.unlink(missing_ok=True)
             final.unlink(missing_ok=True)
-            check_reference(job["source_url"],self.hosts)
-            if job["format"] not in FORMATS:
-                raise ProviderError("unsupported_format")
-            size = self.fetcher(job["source_url"],part,self.hosts,check)
+            if job["provider"]=="yandex":
+                if job["format"]!="epub":
+                    raise ProviderError("unsupported_format")
+                size=yandex.fetch(job["source_url"],part,check)
+            else:
+                check_reference(job["source_url"],self.hosts)
+                if job["format"] not in FORMATS:
+                    raise ProviderError("unsupported_format")
+                size = self.fetcher(job["source_url"],part,self.hosts,check)
             validate(part,job["format"],check)
             check()
             details = metadata.read_epub(part) if job["format"]=="epub" else None
@@ -263,7 +269,7 @@ class Worker:
             queue.finish(self.db,jid,"completed",size,metadata=details)
         except Interrupted:
             queue.finish(self.db,jid,"queued")
-        except ProviderError as exc:
+        except (ProviderError,yandex.AdapterError) as exc:
             queue.finish(self.db,jid,"failed",error=str(exc))
         except Exception:
             LOG.exception("Direct job failed")

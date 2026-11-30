@@ -10,7 +10,9 @@ from fastapi import HTTPException
 def migrate(db):
     cols = {r[1] for r in db.execute("PRAGMA table_info(jobs)")}
     legacy = bool(cols) and "provider" not in cols
-    if legacy:
+    definition = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone()
+    upgrade = bool(cols) and not legacy and "'yandex'" not in definition[0]
+    if legacy or upgrade:
         db.execute("DROP INDEX IF EXISTS jobs_active_unique")
         db.execute("ALTER TABLE jobs RENAME TO jobs_legacy")
     db.execute("""CREATE TABLE IF NOT EXISTS jobs (
@@ -18,17 +20,22 @@ def migrate(db):
         format TEXT NOT NULL CHECK(format IN ('epub','cbz','m4a','mp3','m4b')),
         status TEXT NOT NULL CHECK(status IN ('queued','paused','canceled','running','completed','failed')),
         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-        provider TEXT NOT NULL DEFAULT 'pending' CHECK(provider IN ('pending','direct')),
+        provider TEXT NOT NULL DEFAULT 'pending' CHECK(provider IN ('pending','direct','yandex')),
         size_bytes INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT ''
     )""")
     if legacy:
         db.execute("INSERT INTO jobs(id,source_url,title,format,status,created_at,updated_at) SELECT id,source_url,title,format,status,created_at,updated_at FROM jobs_legacy")
-        db.execute("DROP TABLE jobs_legacy")
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS jobs_active_unique ON jobs(source_url,format) WHERE status IN ('queued','paused','running')")
     cols = {r[1] for r in db.execute("PRAGMA table_info(jobs)")}
     for column in ("book_title", "authors", "series", "series_index"):
         if column not in cols:
             db.execute("ALTER TABLE jobs ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''")
+    if upgrade:
+        fields = ["id","source_url","title","format","status","created_at","updated_at","provider","size_bytes","error","book_title","authors","series","series_index"]
+        fields = ",".join(f for f in fields if f in cols)
+        db.execute("INSERT INTO jobs("+fields+") SELECT "+fields+" FROM jobs_legacy")
+    if legacy or upgrade:
+        db.execute("DROP TABLE jobs_legacy")
 
 
 def connect(path):
@@ -103,10 +110,13 @@ def recover(path):
         db.execute("UPDATE jobs SET status='queued', updated_at=? WHERE status='running'", (int(time.time()),))
 
 
-def claim(path):
+def claim(path, providers=("direct",)):
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT * FROM jobs WHERE status='queued' AND provider='direct' ORDER BY created_at,rowid LIMIT 1").fetchone()
+        if not providers:
+            return None
+        marks = ",".join("?" for _ in providers)
+        row = db.execute("SELECT * FROM jobs WHERE status='queued' AND provider IN ("+marks+") ORDER BY created_at,rowid LIMIT 1",providers).fetchone()
         if not row:
             return None
         db.execute("UPDATE jobs SET status='running',updated_at=? WHERE id=?", (int(time.time()),row["id"]))

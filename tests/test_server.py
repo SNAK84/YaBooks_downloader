@@ -603,3 +603,47 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(client.get(url,headers=headers).status_code,401)
                 client.post("/api/v1/settings/integration/revoke",json={})
                 self.assertEqual(client.get(url,headers={"Authorization":"Bearer "+replacement}).status_code,401)
+
+
+    def test_yandex_opt_in_and_worker(self):
+        import zipfile
+        from server import yandex, queue, engine
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            with TestClient(create_app(path)) as client:
+                db=path/"yabooks.sqlite3"
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                payload={"source_url":"https://books.yandex.ru/books/sample123","format":"epub","provider":"yandex","export_authorized":True}
+                self.assertEqual(client.post("/api/v1/downloads",json=payload).status_code,422)
+                with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"configured",return_value=True):
+                    self.assertEqual(client.post("/api/v1/downloads",json={**payload,"export_authorized":False}).status_code,422)
+                    self.assertEqual(client.post("/api/v1/downloads",json={**payload,"source_url":"https://evil.example/books/sample123"}).status_code,422)
+                    res=client.post("/api/v1/downloads",json=payload)
+                    self.assertEqual(res.status_code,201)
+                    jid=res.json()["id"]
+                    self.assertIsNone(queue.claim(db))
+                    def fake(url,target,check):
+                        with zipfile.ZipFile(target,"w") as z:
+                            z.writestr("mimetype","application/epub+zip")
+                            z.writestr("META-INF/container.xml","<container/>")
+                        return target.stat().st_size
+                    with patch.object(yandex,"fetch",side_effect=fake):
+                        self.assertTrue(engine.Worker(db,set()).run_once())
+                    self.assertEqual(queue.get(db,jid)["status"],"completed")
+                    self.assertTrue((path/"results"/(jid+".epub")).exists())
+
+    def test_schema5_provider_upgrade_preserves_rows(self):
+        from server.app import initialize
+        from server import queue
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"yabooks.sqlite3"
+            with sqlite3.connect(p) as db:
+                db.execute("CREATE TABLE jobs(id TEXT PRIMARY KEY,source_url TEXT,title TEXT,format TEXT,status TEXT,created_at INTEGER,updated_at INTEGER,provider TEXT CHECK(provider IN ('direct','pending')),size_bytes INTEGER,error TEXT,book_title TEXT,authors TEXT,series TEXT,series_index TEXT)")
+                db.execute("INSERT INTO jobs VALUES ('old','https://example.org/a','T','epub','completed',1,2,'direct',42,'','Book','Author','Series','3')")
+                db.execute("PRAGMA user_version=5")
+            initialize(p)
+            self.assertEqual(queue.get(p,"old")["authors"],"Author")
+            self.assertEqual(queue.get(p,"old")["size_bytes"],42)
+            self.assertEqual(queue.create(p,"https://books.yandex.ru/books/sample123","","epub","yandex")["provider"],"yandex")

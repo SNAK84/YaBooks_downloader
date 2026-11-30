@@ -2,3 +2,7 @@ fastapi>=0.115,<1.0
 uvicorn>=0.34,<1.0
 defusedxml>=0.7.1,<1.0
 Pillow>=11.3,<13.0
+httpx[http2]>=0.24,<1.0
+aiofiles>=23,<26
+tenacity>=8,<10
+rich>=13,<15
