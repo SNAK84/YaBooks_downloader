@@ -1,0 +1,2 @@
+# CATALOG-001 hotfix 2.0.0-alpha.5.1
+OPDS 1.x section links and OPDS 2.0 navigation, next/previous links, browser-side back history. Navigation URLs must stay on configured catalog host, with existing HTTPS/public address/TLS rules. Server signs navigation tokens with process-local key; refresh catalog after restart. No arbitrary URL endpoint. Search templates remain manually configured. No schema changes, images, auth or automatic discovery. Test feeds are synthetic; remote catalog behavior requires deployment validation. Use authorized catalogs and files only.

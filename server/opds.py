@@ -1,5 +1,9 @@
 """Read-only OPDS 1/2 catalog adapter for operator-configured authorized sources."""
 import json
+import base64
+import hashlib
+import hmac
+import secrets
 import os
 import re
 from urllib.parse import urlsplit, urljoin, quote
@@ -8,6 +12,7 @@ from server import engine
 
 MAX_FEED = 2 * 1024 * 1024
 MAX_ITEMS = 100
+_NAV_KEY = secrets.token_bytes(32)
 ATOM = "{http://www.w3.org/2005/Atom}"
 TYPES = {"application/epub+zip": "epub", "application/vnd.comicbook+zip": "cbz", "application/x-cbz": "cbz"}
 
@@ -93,6 +98,25 @@ def acquisition(rel, media, href, base, hosts):
         return None
 
 
+def navigation(rel, media, href, base):
+    if isinstance(rel,str):
+        rel=rel.split()
+    if not isinstance(rel,list) or not isinstance(media,str) or not isinstance(href,str):
+        return None
+    kind=media.split(";")[0].strip().lower()
+    if kind not in ("application/atom+xml","application/opds+json"):
+        return None
+    if any(isinstance(x,str) and x.startswith("http://opds-spec.org/acquisition") for x in rel):
+        return None
+    try:
+        url=urljoin(base,href)
+        if catalog_url(url).hostname!=catalog_url(base).hostname:
+            return None
+        return {"url":url,"rel":"next" if "next" in rel else "previous" if "previous" in rel or "prev" in rel else "section"}
+    except (ValueError,engine.ProviderError):
+        return None
+
+
 def parse_feed(data, base, hosts):
     try:
         if data.lstrip().startswith((b"{",b"[")):
@@ -100,7 +124,8 @@ def parse_feed(data, base, hosts):
             if not isinstance(root,dict):
                 raise ValueError()
             pubs=root.get("publications",[])
-            if not isinstance(pubs,list):
+            nav=root.get("navigation",[])
+            if not isinstance(pubs,list) or not isinstance(nav,list):
                 raise ValueError()
             items=[]
             for p in pubs[:MAX_ITEMS]:
@@ -110,8 +135,13 @@ def parse_feed(data, base, hosts):
                     authors=[authors]
                 names=[plain(a.get("name") if isinstance(a,dict) else a) for a in authors]
                 links=[acquisition(l.get("rel"),l.get("type"),l.get("href"),base,hosts) for l in p.get("links",[])]
-                items.append({"title":plain(m.get("title")) or "Без названия","authors":", ".join(filter(None,names))[:500],"description":plain(m.get("description"),1000),"files":[l for l in links if l]})
-            return {"protocol":"OPDS 2.0","items":items,"truncated":len(pubs)>MAX_ITEMS}
+                items.append({"title":plain(m.get("title")) or "Без названия","authors":", ".join(filter(None,names))[:500],"description":plain(m.get("description"),1000),"files":[l for l in links if l],"navigation":[]})
+            for l in nav[:max(0,MAX_ITEMS-len(items))]:
+                n=navigation(l.get("rel",[]),l.get("type","application/opds+json"),l.get("href"),base)
+                if n:
+                    items.append({"title":plain(l.get("title")) or "Раздел","authors":"","description":"","files":[],"navigation":[n]})
+            pages=[navigation(l.get("rel"),l.get("type","application/opds+json"),l.get("href"),base) for l in root.get("links",[])]
+            return {"protocol":"OPDS 2.0","items":items,"pages":[n for n in pages if n and n["rel"]!="section"],"truncated":len(pubs)+len(nav)>MAX_ITEMS}
         root=ElementTree.fromstring(data)
         if root.tag!=ATOM+"feed":
             raise ValueError()
@@ -119,17 +149,46 @@ def parse_feed(data, base, hosts):
         items=[]
         for e in entries[:MAX_ITEMS]:
             links=[acquisition(l.get("rel"),l.get("type"),l.get("href"),base,hosts) for l in e.findall(ATOM+"link")]
+            nav=[navigation(l.get("rel",""),l.get("type",""),l.get("href"),base) for l in e.findall(ATOM+"link")]
             names=[plain(a.findtext(ATOM+"name")) for a in e.findall(ATOM+"author")]
-            items.append({"title":plain(e.findtext(ATOM+"title")) or "Без названия","authors":", ".join(filter(None,names))[:500],"description":plain(e.findtext(ATOM+"summary"),1000),"files":[l for l in links if l]})
-        return {"protocol":"OPDS 1.x","items":items,"truncated":len(entries)>MAX_ITEMS}
+            items.append({"title":plain(e.findtext(ATOM+"title")) or "Без названия","authors":", ".join(filter(None,names))[:500],"description":plain(e.findtext(ATOM+"summary"),1000),"files":[l for l in links if l],"navigation":[n for n in nav if n]})
+        pages=[navigation(l.get("rel",""),l.get("type","application/atom+xml"),l.get("href"),base) for l in root.findall(ATOM+"link")]
+        return {"protocol":"OPDS 1.x","items":items,"pages":[n for n in pages if n and n["rel"]!="section"],"truncated":len(entries)>MAX_ITEMS}
     except Exception:
         raise engine.ProviderError("invalid_catalog_feed") from None
 
 
-def browse(catalog, query, hosts, fetcher=fetch_feed):
+def make_token(catalog_id, url):
+    payload=json.dumps([catalog_id,url],separators=(",",":")).encode()
+    sig=hmac.new(_NAV_KEY,payload,hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(sig+payload).decode()
+
+
+def read_token(catalog, token):
+    try:
+        raw=base64.b64decode(token,altchars=b"-_",validate=True)
+        sig,payload=raw[:32],raw[32:]
+        if not hmac.compare_digest(sig,hmac.new(_NAV_KEY,payload,hashlib.sha256).digest()):
+            raise ValueError()
+        key,url=json.loads(payload)
+        if key!=catalog["id"] or catalog_url(url).hostname!=catalog_url(catalog["url"]).hostname:
+            raise ValueError()
+        return url
+    except (ValueError,TypeError,engine.ProviderError):
+        raise engine.ProviderError("invalid_navigation_token") from None
+
+
+def browse(catalog, query, hosts, fetcher=fetch_feed, token=None):
     url=catalog["url"]
-    if query:
+    if token:
+        if query:
+            raise engine.ProviderError("invalid_navigation_token")
+        url=read_token(catalog,token)
+    elif query:
         if not catalog["search_template"]:
             raise engine.ProviderError("catalog_search_not_configured")
         url=catalog["search_template"].replace("{searchTerms}",quote(query,safe=""))
-    return parse_feed(fetcher(url),url,hosts)
+    result=parse_feed(fetcher(url),url,hosts)
+    for n in result["pages"]+[n for item in result["items"] for n in item["navigation"]]:
+        n["token"]=make_token(catalog["id"],n.pop("url"))
+    return result

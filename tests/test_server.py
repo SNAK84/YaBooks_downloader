@@ -319,3 +319,29 @@ class ServerTests(unittest.TestCase):
                     with patch("server.opds.browse",return_value=result):
                         self.assertEqual(client.get("/api/v1/catalogs/test/books?q=example").status_code,200)
                     self.assertEqual(client.get("/api/v1/catalogs/missing/books").status_code,404)
+
+
+    def test_opds_navigation_tokens(self):
+        from server import opds, engine
+        import json
+        catalog={"id":"test","url":"https://example.org/opds","search_template":"https://example.org/search?q={searchTerms}"}
+        root=b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Books</title><link rel="subsection" type="application/atom+xml;profile=opds-catalog" href="/books?q=test"/></entry><entry><title>Other</title><link type="application/atom+xml" href="https://other.example/feed"/></entry><link rel="next" type="application/atom+xml" href="?page=2"/></feed>"""
+        called=[]
+        def fake(url):
+            called.append(url)
+            return root
+        result=opds.browse(catalog,"test",{"example.org"},fake)
+        token=result["items"][0]["navigation"][0]["token"]
+        self.assertNotIn("url",result["items"][0]["navigation"][0])
+        self.assertEqual(result["items"][1]["navigation"],[])
+        self.assertEqual(result["pages"][0]["rel"],"next")
+        opds.browse(catalog,"",{"example.org"},fake,token=token)
+        self.assertEqual(called[-1],"https://example.org/books?q=test")
+        with self.assertRaises(engine.ProviderError):
+            opds.browse(catalog,"",{"example.org"},fake,token="invalid")
+        with self.assertRaises(engine.ProviderError):
+            opds.read_token({**catalog,"id":"other"},token)
+        feed={"navigation":[{"title":"Section","href":"/section","type":"application/opds+json"}],"links":[{"rel":"next","href":"/page2"}]}
+        result=opds.parse_feed(json.dumps(feed).encode(),"https://example.org/opds",{"example.org"})
+        self.assertEqual(result["items"][0]["navigation"][0]["url"],"https://example.org/section")
+        self.assertEqual(result["pages"][0]["rel"],"next")
