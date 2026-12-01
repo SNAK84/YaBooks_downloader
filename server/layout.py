@@ -111,6 +111,28 @@ body:has(.appheader)>h1,body:has(.appheader)>small{display:none}
  #ya-dialog .dialog-actions button{flex:1 1 110px}
  #ya-toasts{bottom:max(10px,env(safe-area-inset-bottom));right:10px;width:calc(100vw - 20px)}
 }
+/* Compact desktop controls; preserve comfortable touch targets. */
+@media(min-width:741px) and (hover:hover) and (pointer:fine){
+ .workspace button,.workspace select,.workspace input:not([type=checkbox]):not([type=radio]){min-height:34px;padding:6px 10px;font-size:.88rem}
+ .workspace nav button,.workspace nav a{min-height:38px;padding:8px 10px;font-size:.9rem}
+ .workspace nav{padding:6px;gap:3px}
+ .workspace .accountmenu>summary{min-height:36px;padding:0 10px}
+ .workspace .accountpopup a,.workspace .accountpopup button{min-height:34px;padding:7px 10px}
+ .workspace .sectiontabs{gap:4px;padding:4px;margin-bottom:10px}
+ .workspace .sectiontabs button{min-height:34px;padding:5px 10px;font-size:.86rem}
+ .workspace .settings-index button{flex:1 1 98px}
+ .workspace .jobactions{gap:6px}
+ .workspace .downloadbutton{min-height:34px;padding:6px 10px;font-size:.88rem}
+ .workspace #jobsummary{gap:6px;margin:6px 0 10px}
+ .workspace #jobsummary .stat{min-height:48px;padding:6px 9px}
+ .workspace #jobsummary .stat strong{font-size:1.15rem;line-height:1.2}
+ .workspace #jobsummary .stat span{font-size:.77rem}
+ .workspace .folderrow{min-height:34px;padding:6px 9px}
+ #ya-dialog button,.ya-toast button{min-height:34px;padding:6px 12px;font-size:.88rem}
+}
+@media(max-width:740px),(pointer:coarse){
+ .workspace button,.workspace select,.workspace .downloadbutton{min-height:44px}
+}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
 """
 
