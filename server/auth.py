@@ -11,6 +11,21 @@ from uuid import uuid4
 
 ROUNDS = 600_000
 SESSION_SECONDS = 7 * 24 * 3600
+PASSWORD_MIN = 6
+PASSWORD_MAX = 128
+PASSWORD_SPECIAL = '!@#$%^&*-_'
+PASSWORD_DESCRIPTION = '6–128 characters, at least one A–Z, a–z, 0–9 and one of !@#$%^&*-_'
+
+
+def valid_new_password(password):
+    if not isinstance(password, str) or not PASSWORD_MIN <= len(password) <= PASSWORD_MAX:
+        return False
+    try:
+        password.encode('utf-8')
+    except UnicodeError:
+        return False
+    return all(re.search(pattern, password) for pattern in (r'[A-Z]', r'[a-z]', r'[0-9]')) and any(c in PASSWORD_SPECIAL for c in password)
+
 
 
 def connect(path):
@@ -40,8 +55,8 @@ def digest(token):
 
 
 def set_password(path: Path, password: str):
-    if not 12 <= len(password) <= 128:
-        raise ValueError("Password must contain 12–128 characters")
+    if not valid_new_password(password):
+        raise ValueError("Password must contain "+PASSWORD_DESCRIPTION)
     salt = secrets.token_hex(16)
     verifier = derive(password, salt)
     with closing(connect(path)) as db, db:
@@ -111,7 +126,7 @@ def user_list(path):
 def user_create(path, username, password):
     if not isinstance(username,str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}",username) or username.lower()=="admin":
         raise ValueError("invalid_username")
-    if not isinstance(password,str) or not 12<=len(password)<=128:
+    if not valid_new_password(password):
         raise ValueError("invalid_password")
     uid=str(uuid4())
     salt=secrets.token_hex(16)
@@ -126,7 +141,7 @@ def user_create(path, username, password):
 
 def user_change(path, uid, action, password=None):
     if action=="password":
-        if not isinstance(password,str) or not 12<=len(password)<=128:
+        if not valid_new_password(password):
             raise ValueError("invalid_password")
         salt=secrets.token_hex(16)
         verifier=derive(password,salt)

@@ -5,14 +5,14 @@ import sys
 from pathlib import Path
 
 from server.app import initialize
-from server.auth import set_password
+from server.auth import set_password, PASSWORD_DESCRIPTION
 
 
 def main():
     if sys.argv[1:] != ["set-password"] or not sys.stdin.isatty():
         raise SystemExit("Usage (interactive TTY): python -m server.admin set-password")
     path = Path(os.environ.get("YABOOKS_DATA_DIR", "/data")) / "yabooks.sqlite3"
-    first = getpass.getpass("New admin password (12–128 characters): ")
+    first = getpass.getpass("New admin password ("+PASSWORD_DESCRIPTION+"): ")
     second = getpass.getpass("Repeat password: ")
     if first != second:
         raise SystemExit("Passwords do not match")

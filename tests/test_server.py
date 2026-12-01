@@ -69,6 +69,46 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(admin.get("/api/v1/downloads").json()["total"],2)
                     self.assertEqual(admin.get("/api/v1/auth/me").json()["role"],"admin")
 
+    def test_new_password_policy_and_legacy_login(self):
+        from server import auth
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            db=root/"yabooks.sqlite3"
+            with TestClient(create_app(root)) as client:
+                # A password accepted by previous versions but lacking the new classes.
+                old="oldpasswordonly"
+                salt="ab"*16
+                with closing(sqlite3.connect(db)) as conn,conn:
+                    conn.execute("INSERT INTO admin VALUES (1,?,?)",(salt,auth.derive(old,salt)))
+                self.assertEqual(client.post("/api/v1/auth/login",json={"username":"admin","password":old}).status_code,200)
+                token=client.cookies.get(COOKIE)
+                html=client.get("/users").text
+                for expected in ('class="workspace"','aria-label="Разделы"','href="/#downloads"','id="userslink" href="/users" aria-current="page"','class="userspage"','passwordChecks','passwordrules','aria-pressed'):
+                    self.assertIn(expected,html)
+                for bad in ("A1!bc","test1!","TEST1!","Test!!","Test12","Test1@".replace("@","?"),"A1!"+"x"*126):
+                    self.assertFalse(auth.valid_new_password(bad))
+                    with self.assertRaises(ValueError):
+                        auth.set_password(db,bad)
+                    r=client.post("/api/v1/users",json={"username":"reader","password":bad})
+                    self.assertEqual(r.status_code,422)
+                    self.assertEqual(r.json()["detail"],"invalid_password")
+                for symbol in "!@#$%^&*-_":
+                    self.assertTrue(auth.valid_new_password("Test1"+symbol))
+                self.assertTrue(auth.valid_new_password("A1!"+"x"*125))
+                self.assertEqual(client.cookies.get(COOKIE),token)
+                self.assertEqual(client.get("/api/v1/auth/me").status_code,200)
+                created=client.post("/api/v1/users",json={"username":"reader","password":"Test1!"})
+                self.assertEqual(created.status_code,201,created.text)
+                uid=created.json()["id"]
+                self.assertEqual(client.post("/api/v1/users/"+uid+"/password",json={"password":"test12"}).status_code,422)
+                self.assertEqual(client.post("/api/v1/users/"+uid+"/password",json={"password":"New1!x"}).status_code,200)
+                auth.set_password(db,"Test1!")
+                self.assertEqual(client.get("/api/v1/auth/me").status_code,401)
+                self.assertEqual(client.post("/api/v1/auth/login",json={"username":"admin","password":"Test1!"}).status_code,200)
+                self.assertEqual(client.post("/api/v1/auth/login",json={"username":"reader","password":"New1!x"}).status_code,200)
+                self.assertEqual(client.get("/users").status_code,403)
+
     def test_auth_and_logout(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

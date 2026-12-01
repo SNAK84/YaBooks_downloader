@@ -18,7 +18,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.27"
+VERSION = "2.0.0-alpha.27.1"
 SCHEMA_VERSION = 14
 LOG = logging.getLogger(__name__)
 
@@ -269,8 +269,14 @@ body:has(.workspace)>small{font-size:12px}
 .workspace .profilecard{border:1px solid var(--line);border-radius:8px;padding:12px;margin:8px 0;background:var(--muted)}
  .workspace .profilecard summary{overflow-wrap:anywhere}.workspace .profilecard summary strong{margin-right:12px}.workspace .profilecard summary small{display:block;margin-left:17px;margin-top:3px;opacity:.75}.workspace .profilecard .widefield{grid-column:1/-1}.workspace .profilecard .fieldgrid{margin-top:10px}.workspace .profilecard input:not([type=checkbox]){display:block;width:100%;margin-top:5px}.workspace .subtle{font-size:.85rem;color:var(--accent);border:0;background:transparent}
 @media(max-width:740px){.workspace .layout{display:block}.workspace nav .navlabel{display:none}.workspace nav button{flex:1 1 135px}.workspace #jobs .jobcard{grid-template-columns:64px minmax(0,1fr);gap:10px;padding:10px}.workspace .jobart{width:64px;height:86px}.workspace .inputrow button{width:100%}.workspace .stats{gap:5px}.workspace .stat{padding:8px}}
+.workspace nav a{font:inherit;display:flex;align-items:center;gap:10px;padding:12px 10px;border-radius:8px;color:inherit;text-decoration:none;box-sizing:border-box;min-width:0}.workspace nav a span{width:20px;text-align:center;font-size:1.15em;flex:none}.workspace nav a:hover{background:var(--muted)}.workspace nav a[aria-current="page"]{background:var(--accent);color:light-dark(white,#111827)}.workspace nav a:focus-visible,.workspace button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.workspace .userspage{min-width:0}.workspace .userspage .fieldgrid>div{min-width:0}.workspace .userspage input{width:100%;min-width:0;font-size:16px;min-height:44px}.workspace .userspage button{min-height:44px;margin:0;white-space:normal;overflow-wrap:anywhere}.workspace .passwordrow{display:flex;gap:8px;align-items:center;margin-top:5px}.workspace .passwordrow input{flex:1;min-width:0}.workspace .passwordtoggle{flex:none}.workspace .passwordrules{list-style:none;padding:0;margin:10px 0;display:grid;gap:5px;font-size:.86rem}.workspace .passwordrules li{display:flex;align-items:center;gap:7px;overflow-wrap:anywhere}.workspace .passwordrules li[data-ok="true"]{color:light-dark(#166534,#86efac)}.workspace .rulemark{width:16px;flex:none;text-align:center}
+.workspace .usercard{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:14px;margin:10px 0;min-width:0}.workspace .userhead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.workspace .username{min-width:0;overflow-wrap:anywhere}.workspace .username small{display:block;margin-top:3px}.workspace .useractions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:8px;margin-top:12px}.workspace .userpasswordform{margin-top:10px;padding:12px;background:var(--muted);border-radius:8px}.workspace .userpasswordform>button{margin-top:8px}.workspace .userspage .advanced summary{padding:10px 0}
+@media(max-width:740px){body:has(.workspace){margin:12px auto;padding:0 12px}.workspace nav a{flex:1 1 135px;min-height:44px}.workspace .userspage .fieldgrid{grid-template-columns:1fr}.workspace .userspage .submitrow button{width:100%}.workspace .userspage .useractions{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.workspace .userspage .useractions{grid-template-columns:1fr}.workspace .userspage .usercard{padding:10px}.workspace .userspage .userpasswordform{padding:10px}.workspace .toolbar h2{font-size:21px}}
+.login-password{display:flex;gap:8px;align-items:center}.login-password input{flex:1;min-width:0;font-size:16px}.login-password button{margin:0;min-height:44px;flex:none}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.27 · AUTH-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.27.1 · AUTH-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -973,9 +979,9 @@ history.replaceState(null,'',location.pathname);
             return RedirectResponse("/", status_code=303)
         if not auth.configured(db_path):
             return page("<h2>Первичная настройка</h2><p>Администратор ещё не создан. Выполните в терминале сервера:</p><pre>docker compose exec yabooks python -m server.admin set-password</pre><a href='/login'>Обновить</a>")
-        return page("""<h2>Вход</h2><form id="login"><label for="user">Логин</label><input id="user" value="admin" autocomplete="username" required maxlength="64"><label for="pw">Пароль</label><input id="pw" type="password" autocomplete="current-password" required maxlength="128"><div><label><input type="checkbox" id="show"> Показать пароль</label></div><button>Войти</button></form><p id="msg" role="status"></p>
+        return page("""<h2>Вход</h2><form id="login"><label for="user">Логин</label><input id="user" value="admin" autocomplete="username" required maxlength="64"><label for="pw">Пароль</label><div class="login-password"><input id="pw" type="password" autocomplete="current-password" required maxlength="128"><button id="show" type="button" aria-controls="pw" aria-pressed="false">Показать</button></div><button>Войти</button></form><p id="msg" role="status"></p>
 <script>
-const pw=document.getElementById('pw');document.getElementById('show').onchange=e=>pw.type=e.target.checked?'text':'password';
+const pw=document.getElementById('pw'),show=document.getElementById('show');show.onclick=()=>{const visible=pw.type==='password';pw.type=visible?'text':'password';show.textContent=visible?'Скрыть':'Показать';show.setAttribute('aria-pressed',String(visible))};
 document.getElementById('login').onsubmit=async e=>{e.preventDefault();const msg=document.getElementById('msg');try{const r=await fetch('/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:document.getElementById('user').value,password:pw.value})});if(r.ok){location.replace('/');return}msg.textContent=r.status===429?'Слишком много попыток. Повторите через минуту.':'Не удалось войти';}catch{msg.textContent='Сервер недоступен';}pw.value='';};
 </script>""")
 
