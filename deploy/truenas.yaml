@@ -4,7 +4,7 @@
 # Do not run two instances using the same database or host port.
 services:
   yabooks:
-    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.33
+    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.34
     restart: unless-stopped
     user: "568:3000"
     ports:

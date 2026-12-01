@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="BookFetch">
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#245ac4"/>
+  <path d="M12 17c7-2 14-1 20 4 6-5 13-6 20-4v26c-7-2-14-1-20 4-6-5-13-6-20-4z" fill="#eef3fb" stroke="#eef3fb" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M32 22v23" stroke="#245ac4" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M32 10v17m-6-6 6 6 6-6" fill="none" stroke="#10203b" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M32 10v17m-6-6 6 6 6-6" fill="none" stroke="#92baff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

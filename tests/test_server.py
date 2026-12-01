@@ -159,6 +159,31 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(user.get("/api/v1/auth/me").status_code,200)
                     self.assertEqual(client.post("/api/v1/auth/login",json={"username":"admin","password":"New1!x"}).status_code,200)
 
+    def test_bookfetch_brand_preserves_service_contract(self):
+        from server import brand
+        from server.app import SCHEMA_VERSION
+        from server.layout import workspace_start
+        self.assertEqual(COOKIE,"yabooks_session")
+        self.assertEqual(SCHEMA_VERSION,14)
+        for active in (None,"users"):
+            html=workspace_start(active)
+            self.assertIn('src="/favicon.svg"',html)
+            self.assertIn(brand.SHORT_NAME,html)
+            self.assertIn(brand.PUBLISHER,html)
+            self.assertIn('id="logout"',html)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with TestClient(create_app(root)) as client:
+                self.assertIn("<title>Nyxor BookFetch</title>",client.get("/login").text)
+                icon=client.get("/favicon.svg")
+                self.assertEqual(icon.status_code,200)
+                self.assertIn("image/svg+xml",icon.headers["content-type"])
+                self.assertEqual(icon.text,brand.ICON)
+                set_password(root/"yabooks.sqlite3",PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                self.assertEqual(client.get("/api/v1/info").json()["name"],brand.NAME)
+                self.assertEqual(client.get("/api/v1/health").json()["version"],VERSION)
+
     def test_auth_and_logout(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

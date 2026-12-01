@@ -14,14 +14,15 @@ from server import auth, queue, engine, opds, metadata, covers, profiles, integr
 from server.dashboard import DASHBOARD
 from server import yandex_search
 from server.layout import UI_CSS, UI_JS
+from server import brand
 from server.user_ui import USERS_ADMIN, ADMIN_SETUP
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 from pydantic import field_validator, model_validator
 from fastapi import Query
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse, Response
 
-VERSION = "2.0.0-alpha.33"
+VERSION = "2.0.0-alpha.34"
 SCHEMA_VERSION = 14
 LOG = logging.getLogger(__name__)
 
@@ -160,7 +161,7 @@ class DeleteJob(BaseModel):
 
 def page(body):
     return HTMLResponse("""<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>YaBooks Downloader</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>""" + brand.NAME + """</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>:root{color-scheme:light dark;font-family:system-ui}body{max-width:720px;margin:48px auto;padding:0 20px}section{border:1px solid #8886;border-radius:12px;padding:24px}label{display:block;margin:12px 0 4px}input,button{font:inherit;padding:9px;border-radius:6px;border:1px solid #888}button{cursor:pointer;margin-top:12px}small{opacity:.7}
 body:has(.workspace){max-width:1280px;margin:24px auto}
 body:has(.workspace)>section{padding:0;border:0}
@@ -296,7 +297,7 @@ body:has(.workspace)>small{font-size:12px}
 .login-password{display:flex;gap:8px;align-items:center}.login-password input{flex:1;min-width:0;font-size:16px}.login-password button{margin:0;min-height:44px;flex:none}
 """ + UI_CSS + """</style>
 <script>""" + UI_JS + """</script>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.33 · TEST-001</small><section>""" + body + "</section></body></html>")
+</head><body><h1>""" + brand.NAME + """</h1><small>2.0.0-alpha.34 · BRAND-001</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -325,7 +326,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
                 # Keep the OS lock until process exit rather than permit overlap.
                 LOG.warning("Worker still stopping; retaining instance lock until process exit")
 
-    app = FastAPI(title="YaBooks Downloader", version=VERSION, lifespan=lifespan,
+    app = FastAPI(title=brand.NAME, version=VERSION, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.exception_handler(RequestValidationError)
@@ -374,6 +375,10 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         if request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
             raise HTTPException(403, "Cross-origin request rejected")
 
+    @app.get("/favicon.svg",include_in_schema=False)
+    def favicon():
+        return Response(brand.ICON,media_type="image/svg+xml")
+
     @app.get("/api/v1/health")
     def health():
         if not readiness(db_path):
@@ -383,7 +388,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     @app.get("/api/v1/info")
     def info(request: Request):
         require(request)
-        return {"name": "YaBooks Downloader", "version": VERSION,
+        return {"name": brand.NAME, "version": VERSION,
                 "features": {"downloads": True, "queue": True, "authentication": True, "bookorbit": integration.export_dir(db_path) is not None or integration.audio_export_dir(db_path) is not None}}
 
     @app.post("/api/v1/auth/login")
@@ -562,7 +567,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     def callback_landing():
         # The top-level cross-site GET may omit the Strict session cookie.
         # A same-origin POST after landing rechecks the local session and state.
-        return HTMLResponse("""<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>YaBooks — подключение аккаунта</title></head><body><h2>Подключение аккаунта Яндекса</h2><p id="result" role="status">Завершаем авторизацию…</p><p><a href="/#settings">Вернуться в настройки</a></p><script>
+        return HTMLResponse("""<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BookFetch — подключение аккаунта</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"></head><body><h2>Подключение аккаунта Яндекса</h2><p id="result" role="status">Завершаем авторизацию…</p><p><a href="/#settings">Вернуться в настройки</a></p><script>
 const params=new URLSearchParams(location.search);
 history.replaceState(null,'',location.pathname);
 (async()=>{const out=document.getElementById('result');try{
@@ -571,7 +576,7 @@ history.replaceState(null,'',location.pathname);
  const data= codes.length?{state:states[0],code:codes[0]}:{state:states[0],error:errors[0]};
  const r=await fetch('/api/v1/yandex/callback/finish',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
  if(r.ok){location.replace('/#settings');return}
- if(r.status===401){out.textContent='Локальная сессия завершена. Войдите в YaBooks и начните авторизацию заново.';return}
+ if(r.status===401){out.textContent='Локальная сессия завершена. Войдите в BookFetch и начните авторизацию заново.';return}
  const d=await r.json();const labels={oauth_denied:'Вход отменён или отклонён',oauth_expired:'Срок входа истёк',oauth_no_attempt:'Нет активного входа',oauth_client_rejected:'OAuth-клиент отклонён',oauth_invalid_response:'Некорректный ответ авторизации',oauth_callback_not_configured:'Callback не настроен',oauth_network:'Ошибка связи с Яндексом'};
  out.textContent=Object.hasOwn(labels,d.detail)?labels[d.detail]:'Не удалось получить токен. Начните вход заново.';
 }catch{out.textContent='Не удалось завершить вход. Вернитесь в настройки и повторите авторизацию.'}})();
