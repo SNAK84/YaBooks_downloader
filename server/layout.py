@@ -68,7 +68,11 @@ body:has(.appheader)>h1,body:has(.appheader)>small{display:none}
 .workspace .jobactions{flex-wrap:wrap;gap:8px}
 .workspace .downloadbutton{min-height:44px;display:inline-flex;align-items:center;box-sizing:border-box}
 .workspace .settings-index{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
-.workspace .settings-index button{font-size:.87rem;margin:0;flex:0 1 auto}
+.workspace .settings-index button{font-size:.87rem;margin:0;flex:1 1 112px}
+.workspace .settings-index button[aria-pressed="true"]{background:var(--accent);color:var(--app-onaccent)}
+.workspace #jobsummary{grid-template-columns:repeat(6,minmax(0,1fr))}
+@media(max-width:1050px){.workspace #jobsummary{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:390px){.workspace #jobsummary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .workspace #tab-settings>section{scroll-margin-top:12px}
 .workspace #tab-settings>section>details>summary{min-height:36px;display:flex;align-items:center;gap:8px;font-weight:650}
 .workspace #tab-settings>section>details>summary::before{content:'›';font-size:1.25em;transition:transform .15s}

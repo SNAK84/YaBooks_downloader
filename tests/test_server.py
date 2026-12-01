@@ -768,7 +768,7 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(client.get("/api/v1/downloads").json()["total"],2)
                 self.assertEqual(client.get("/api/v1/downloads?scope=invalid").status_code,422)
                 html=client.get("/").text
-                for tab in ("yandex","search","downloads","history","settings"):
+                for tab in ("yandex","search","direct","downloads","settings"):
                     self.assertIn('data-tab="'+tab+'"',html)
                     self.assertIn('id="tab-'+tab+'"',html)
                 self.assertEqual(opds.navigation("author","application/atom+xml","/a","https://example.org/opds")["label"],"Автор")
@@ -1870,7 +1870,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(len(parser.ids),len(set(parser.ids)))
         html=DASHBOARD.split("<script>")[0]
         self.assertIn("Добавить книги",html)
-        self.assertIn("Мои загрузки",html)
+        self.assertIn("Все",html)
         self.assertLess(html.index('id="directadd"'),html.index('id="tab-downloads"'))
         self.assertGreater(html.index('id="yandexconnection"'),html.index('id="tab-settings"'))
         self.assertIn('id="jobempty"',html)
@@ -2325,7 +2325,13 @@ class ServerTests(unittest.TestCase):
         from server.layout import UI_JS
         self.assertIn('id="source-tabs"',DASHBOARD)
         self.assertIn('id="tab-direct"',DASHBOARD)
-        self.assertIn('id="download-tabs"',DASHBOARD)
+        self.assertNotIn('id="download-tabs"',DASHBOARD)
+        self.assertIn("scope=all&limit=",DASHBOARD)
+        self.assertIn("if(name===\'history\')name=\'downloads\'",DASHBOARD)
+        self.assertIn('id="settings-tabs"',DASHBOARD)
+        self.assertIn("panel.hidden=!active",DASHBOARD)
+        for group in ("yandex","profiles","storage","export","limits","opds","integration"):
+            self.assertIn('data-settings-group="'+group+'"',DASHBOARD)
         self.assertIn("goTab('direct')",DASHBOARD)
         for html in (DASHBOARD,USERS_ADMIN):
             self.assertIn('class="accountpopup"',html)
