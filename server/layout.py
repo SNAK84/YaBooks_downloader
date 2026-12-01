@@ -29,15 +29,34 @@ def workspace_start(active=None):
 
 
 UI_CSS = """
-:root{color-scheme:light dark;--app-bg:light-dark(#f4f6fa,#10151e);--app-panel:light-dark(#fff,#1b2432);--app-line:light-dark(#dce3ed,#334155);--app-text:light-dark(#182436,#e7edf7);--app-muted:light-dark(#607087,#a8b6ca);--app-accent:light-dark(#245ecb,#91baff);--app-onaccent:light-dark(#fff,#14213b);font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+:root{
+ color-scheme:light dark;
+ --app-bg:light-dark(#f1f5f9,#0d1522);
+ --app-panel:light-dark(#ffffff,#192537);
+ --app-raised:light-dark(#eaf0f8,#25354b);
+ --app-field:light-dark(#f8fafc,#111c2c);
+ --app-line:light-dark(#cbd5e1,#3d5069);
+ --app-control-line:light-dark(#8291a6,#667b95);
+ --app-text:light-dark(#172437,#eef3fb);
+ --app-muted:light-dark(#465971,#bac9dc);
+ --app-placeholder:light-dark(#54657a,#a3b4ca);
+ --app-accent:light-dark(#245ac4,#92baff);
+ --app-accent-hover:light-dark(#1949a8,#afccff);
+ --app-onaccent:light-dark(#ffffff,#10203b);
+ --app-danger:light-dark(#a51c30,#ffb4bc);
+ --app-success:light-dark(#166534,#86efac);
+ --app-warning:light-dark(#92400e,#fcd69a);
+ font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+ font-size:16px
+}
 body{background:var(--app-bg);color:var(--app-text)}
 body:has(.appheader){max-width:1480px;margin:0 auto;padding:0 24px}
 body:has(.appheader)>h1,body:has(.appheader)>small{display:none}
-.workspace{--line:var(--app-line);--panel:var(--app-panel);--muted:light-dark(#f0f3f8,#222e3e);--accent:var(--app-accent)}
+.workspace{--line:var(--app-line);--panel:var(--app-panel);--muted:var(--app-raised);--accent:var(--app-accent);font-size:15px;line-height:1.55}
 .workspace .appheader{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 0;border-bottom:1px solid var(--line);margin-bottom:20px;min-height:44px}
 .workspace .brand{display:flex;align-items:center;gap:9px;font-weight:750;font-size:21px;text-decoration:none;color:inherit;min-width:0}
 .workspace .brand>span{display:grid;place-items:center;background:var(--accent);color:var(--app-onaccent);width:36px;height:36px;border-radius:10px;font-size:20px;flex:none}
-.workspace .brand small{font-size:12px;font-weight:500;opacity:.7}
+.workspace .brand small{font-size:13px;font-weight:500;color:var(--app-muted);opacity:1}
 .workspace .accountmenu{position:relative;max-width:min(48%,300px);margin:0;z-index:5}
 .workspace .accountmenu>summary{list-style:none;display:flex;align-items:center;gap:8px;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);box-sizing:border-box}
 .workspace .accountmenu>summary::-webkit-details-marker{display:none}
@@ -48,9 +67,9 @@ body:has(.appheader)>h1,body:has(.appheader)>small{display:none}
 .workspace .accountpopup a:hover,.workspace .accountpopup button:hover{background:var(--muted)}
 .workspace .maincolumn{min-width:0}
 .workspace .source-divider{border:0;border-top:1px solid var(--line);margin:18px 0}
-.workspace .yandex-search-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;margin:6px 0;border:1px solid var(--line);border-radius:10px}.workspace .yandex-search-card>div{min-width:0;flex:1}.workspace .yandex-search-cover{position:relative;display:grid;place-items:center;flex:0 0 64px;width:64px;height:96px;border-radius:6px;overflow:hidden;background:var(--panel);border:1px solid var(--line);font-size:24px;color:var(--muted)}.workspace .yandex-search-cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--panel)}.workspace .yandex-search-card>.yandex-search-actions{display:flex;flex:0 0 auto;align-items:center;gap:8px;flex-wrap:wrap}.workspace .yandex-search-group{margin:14px 0}.workspace .yandex-search-group h4{margin:10px 0 6px;font-size:.95rem}.workspace .yandex-search-card strong{overflow-wrap:anywhere}.workspace .yandex-search-card p{margin:4px 0}.workspace .yandex-search-card button,.workspace .yandex-search-card a{flex:none}@media(max-width:480px){.workspace .yandex-search-card{display:grid;grid-template-columns:52px minmax(0,1fr);gap:8px}.workspace .yandex-search-cover{width:52px;height:78px;grid-row:1 / 3}.workspace .yandex-search-card>.yandex-search-actions{grid-column:2;justify-content:flex-start}.workspace .yandex-search-card>.yandex-search-actions button{max-width:100%;white-space:normal}}
+.workspace .yandex-search-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;margin:6px 0;border:1px solid var(--line);border-radius:10px}.workspace .yandex-search-card>div{min-width:0;flex:1}.workspace .yandex-search-cover{position:relative;display:grid;place-items:center;flex:0 0 64px;width:64px;height:96px;border-radius:6px;overflow:hidden;background:var(--panel);border:1px solid var(--line);font-size:24px;color:var(--app-muted)}.workspace .yandex-search-cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--panel)}.workspace .yandex-search-card>.yandex-search-actions{display:flex;flex:0 0 auto;align-items:center;gap:8px;flex-wrap:wrap}.workspace .yandex-search-group{margin:14px 0}.workspace .yandex-search-group h4{margin:10px 0 6px;font-size:.95rem}.workspace .yandex-search-card strong{overflow-wrap:anywhere}.workspace .yandex-search-card p{margin:4px 0}.workspace .yandex-search-card button,.workspace .yandex-search-card a{flex:none}@media(max-width:480px){.workspace .yandex-search-card{display:grid;grid-template-columns:52px minmax(0,1fr);gap:8px}.workspace .yandex-search-cover{width:52px;height:78px;grid-row:1 / 3}.workspace .yandex-search-card>.yandex-search-actions{grid-column:2;justify-content:flex-start}.workspace .yandex-search-card>.yandex-search-actions button{max-width:100%;white-space:normal}}
 .workspace .toolbar{margin:0 0 16px;padding:0;border:0;min-height:54px}
-.workspace .toolbar h2{font-size:26px;letter-spacing:-.4px}
+.workspace .toolbar h2{font-size:28px;letter-spacing:-.45px;line-height:1.25}
 .workspace .toolbar p{color:var(--app-muted);opacity:1}
 .workspace nav{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px;gap:5px}
 .workspace nav button,.workspace nav a{min-height:46px;font-weight:550;white-space:normal}
@@ -115,25 +134,109 @@ body:has(.appheader)>h1,body:has(.appheader)>small{display:none}
 }
 /* Compact desktop controls; preserve comfortable touch targets. */
 @media(min-width:741px) and (hover:hover) and (pointer:fine){
- .workspace button,.workspace select,.workspace input:not([type=checkbox]):not([type=radio]){min-height:34px;padding:6px 10px;font-size:.88rem}
- .workspace nav button,.workspace nav a{min-height:38px;padding:8px 10px;font-size:.9rem}
+ .workspace button,.workspace select,.workspace input:not([type=checkbox]):not([type=radio]){min-height:38px;padding:7px 12px;font-size:.9375rem}
+ .workspace nav button,.workspace nav a{min-height:42px;padding:9px 11px;font-size:.9375rem}
  .workspace nav{padding:6px;gap:3px}
- .workspace .accountmenu>summary{min-height:36px;padding:0 10px}
- .workspace .accountpopup a,.workspace .accountpopup button{min-height:34px;padding:7px 10px}
+ .workspace .accountmenu>summary{min-height:40px;padding:0 12px}
+ .workspace .accountpopup a,.workspace .accountpopup button{min-height:38px;padding:8px 12px}
  .workspace .sectiontabs{gap:4px;padding:4px;margin-bottom:10px}
- .workspace .sectiontabs button{min-height:34px;padding:5px 10px;font-size:.86rem}
+ .workspace .sectiontabs button{min-height:38px;padding:7px 12px;font-size:.9375rem}
  .workspace .settings-index button{flex:1 1 98px}
  .workspace .jobactions{gap:6px}
- .workspace .downloadbutton{min-height:34px;padding:6px 10px;font-size:.88rem}
+ .workspace .downloadbutton{min-height:38px;padding:7px 12px;font-size:.9375rem}
  .workspace #jobsummary{gap:6px;margin:6px 0 10px}
  .workspace #jobsummary .stat{min-height:48px;padding:6px 9px}
  .workspace #jobsummary .stat strong{font-size:1.15rem;line-height:1.2}
- .workspace #jobsummary .stat span{font-size:.77rem}
- .workspace .folderrow{min-height:34px;padding:6px 9px}
- #ya-dialog button,.ya-toast button{min-height:34px;padding:6px 12px;font-size:.88rem}
+ .workspace #jobsummary .stat span{font-size:.85rem}
+ .workspace .folderrow{min-height:38px;padding:7px 10px}
+ #ya-dialog button,.ya-toast button{min-height:38px;padding:7px 12px;font-size:.9375rem}
 }
 @media(max-width:740px),(pointer:coarse){
  .workspace button,.workspace select,.workspace .downloadbutton{min-height:44px}
+}
+/* Shared theme finishing rules: separate surfaces and controls, keep touch
+   targets comfortable, never use opacity to lower readable text contrast. */
+body:has(.workspace){max-width:1480px;margin:0 auto;padding:0 24px}
+.workspace .layout{grid-template-columns:220px minmax(0,1fr);gap:24px}
+.workspace .muted,.workspace small,.workspace .navlabel{color:var(--app-muted);opacity:1}
+.workspace .muted{font-size:.9rem}
+.workspace h3{font-size:1.25rem;line-height:1.35;margin:0 0 12px}
+.workspace h4{font-size:1rem;line-height:1.4}
+.workspace label{font-size:.9375rem;font-weight:500;margin:12px 0 6px}
+.workspace .step{margin:18px 0 10px;padding-top:14px}
+.workspace .inputrow,.workspace .submitrow{gap:8px}
+.workspace .inputrow button,.workspace .submitrow button{margin:0}
+.workspace input:not([type=checkbox]):not([type=radio]),.workspace select,
+body:not(:has(.workspace)) input:not([type=checkbox]):not([type=radio]){
+ background:var(--app-field);color:var(--app-text);border-color:var(--app-control-line);
+ line-height:1.4
+}
+.workspace input::placeholder,body:not(:has(.workspace)) input::placeholder{color:var(--app-placeholder);opacity:1}
+.workspace input[type=checkbox],.workspace input[type=radio]{
+ width:18px;height:18px;margin:0 5px 0 0;vertical-align:middle;accent-color:var(--accent);cursor:pointer
+}
+.workspace button:not(nav button):not(.sectiontabs button):not(.accountpopup button):not(.primary):not(.subtle):not(.folderrow):not(.stat):not([aria-current]):not([aria-pressed]),#ya-dialog button,.ya-toast button{
+ background:var(--app-raised);border-color:var(--app-control-line)
+}
+.workspace button:not(nav button):not(.sectiontabs button):not(.accountpopup button):not(.primary):not(.subtle):not(.folderrow):not(.stat):not([aria-current]):not([aria-pressed]):hover:not(:disabled){
+ border-color:var(--accent)
+}
+.workspace nav button:not([aria-current]),.workspace .sectiontabs button:not([aria-current]),.workspace .accountpopup button:not([aria-current]){background:transparent}
+.workspace nav button:not([aria-current]):hover:not(:disabled),.workspace .sectiontabs button:not([aria-current]):hover:not(:disabled),.workspace .accountpopup button:hover:not(:disabled){background:var(--app-raised)}
+.workspace .primary,.workspace .downloadbutton,.workspace nav [aria-current="page"],.workspace .sectiontabs button[aria-current="page"],.workspace .settings-index button[aria-pressed="true"]{
+ background:var(--app-accent);color:var(--app-onaccent);border-color:transparent;font-weight:600
+}
+.workspace .primary:hover:not(:disabled),.workspace .downloadbutton:hover,.workspace nav [aria-current="page"]:hover,.workspace .sectiontabs button[aria-current="page"]:hover{
+ background:var(--app-accent-hover)!important;color:var(--app-onaccent)
+}
+.workspace button:disabled,.workspace input:disabled,.workspace select:disabled{opacity:.55;cursor:not-allowed}
+.workspace :is(button,input,select,a,summary):focus-visible,body:not(:has(.workspace)) :is(button,input,a):focus-visible{
+ outline:2px solid var(--app-accent);outline-offset:3px
+}
+.workspace .danger{color:var(--app-danger)}
+.workspace a:not(.brand):not(.downloadbutton):not([aria-current="page"]):not(.accountpopup a):not(nav a){color:var(--accent)}
+.workspace .advanced summary,.workspace .stat span,.workspace .jobtechgrid dt,.workspace .audioresultmetric small,.workspace .audioresultmetric span,.workspace .folderrow small{color:var(--app-muted);opacity:1}
+.workspace .submitrow label{font-size:.9rem;line-height:1.5}
+.workspace .status[data-state="completed"]{color:var(--app-success)}
+.workspace .status[data-state="failed"],.workspace .status[data-state="canceled"]{color:var(--app-danger)}
+.workspace .status[data-state="paused"]{color:var(--app-warning)}
+.workspace .yandex-search-group{border:0;box-shadow:none;background:transparent;padding:0;margin:18px 0}
+.workspace .yandex-search-group h4{font-size:1rem;color:var(--app-muted);margin:0 0 8px}
+.workspace .yandex-search-card{background:var(--app-field);padding:12px;gap:12px;margin:8px 0}
+.workspace .yandex-search-card strong{font-size:1.02rem;line-height:1.35}
+.workspace .yandex-search-card .muted{font-size:.875rem;line-height:1.45}
+.workspace .yandex-search-card button{margin:0}
+.workspace .yandex-search-actions a{font-size:.875rem;padding:6px 4px;line-height:1.4}
+.workspace #yandexpreview{background:var(--app-field)}
+.workspace #yandexpreview ol{padding-inline-start:24px}
+.workspace #yandexpreview li{padding:4px 0}
+body:not(:has(.workspace))>section{background:var(--app-panel);border-color:var(--app-line)}
+body:not(:has(.workspace)) button{background:var(--app-raised);color:var(--app-text);border-color:var(--app-control-line)}
+#ya-dialog button#ya-dialog-accept{background:var(--app-accent);color:var(--app-onaccent)}
+#ya-dialog[data-danger="true"] button#ya-dialog-accept{background:#b91c1c;color:white}
+@media(min-width:741px) and (hover:hover) and (pointer:fine){
+ .workspace .settings-index button{font-size:.9rem}
+ .workspace .userspage button,.workspace .userspage input{min-height:38px}
+ .workspace #jobsummary .stat{min-height:56px;padding:8px 10px}
+ .workspace .yandex-search-cover{width:72px;height:108px;flex-basis:72px}
+}
+@media(max-width:740px){
+ body:has(.workspace){padding:0 12px;margin:0 auto}
+ .workspace .layout{display:block}
+ .workspace{font-size:15px}
+ .workspace .toolbar h2{font-size:23px}
+ .workspace h3{font-size:1.125rem}
+ .workspace nav button,.workspace nav a,.workspace .sectiontabs button{font-size:.9rem;min-height:44px}
+ .workspace .inputrow input{flex-basis:100%}
+ .workspace .inputrow button{flex:1 1 130px;width:auto;min-height:44px}
+ .workspace .submitrow button{width:100%;min-height:44px}
+ .workspace .accountmenu>summary{min-height:44px}
+ .workspace .yandex-search-card{padding:10px;gap:10px}
+ .workspace .yandex-search-actions a{min-height:44px;display:inline-flex;align-items:center;box-sizing:border-box}
+}
+@media(max-width:480px){
+ .workspace .yandex-search-card{grid-template-columns:56px minmax(0,1fr)}
+ .workspace .yandex-search-cover{width:56px;height:84px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
 """

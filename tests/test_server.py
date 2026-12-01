@@ -2365,6 +2365,19 @@ class ServerTests(unittest.TestCase):
                 with patch.object(yandex_search,"search",return_value=result):
                     self.assertEqual(client.post(url,json={}).json(),result)
 
+    def test_shared_theme_readability_and_touch_targets(self):
+        from server.layout import UI_CSS
+        for token in ("--app-field:light-dark(", "--app-raised:light-dark(",
+                      "--app-control-line:light-dark(", "--app-placeholder:light-dark("):
+            self.assertIn(token,UI_CSS)
+        self.assertIn("min-height:38px;padding:7px 12px;font-size:.9375rem",UI_CSS)
+        self.assertIn("min-height:44px",UI_CSS)
+        self.assertIn("::placeholder{color:var(--app-placeholder);opacity:1}",UI_CSS)
+        self.assertIn(":focus-visible",UI_CSS)
+        self.assertIn(".workspace .yandex-search-group{border:0",UI_CSS)
+        self.assertIn("@media(max-width:740px)",UI_CSS)
+        self.assertIn("width:72px;height:108px",UI_CSS)
+
     def test_yandex_search_direct_cover_policy(self):
         from server import yandex_search
         from server.dashboard import DASHBOARD
