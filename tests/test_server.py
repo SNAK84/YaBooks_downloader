@@ -2319,6 +2319,34 @@ class ServerTests(unittest.TestCase):
                 self.assertIn("/1.m4a",calls[-1])
                 self.assertNotIn("synthetic",(cache/"1.json").read_text())
 
+    def test_yandex_public_search_handoff(self):
+        from server.dashboard import DASHBOARD
+        from html.parser import HTMLParser
+        class SearchForm(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.active=False
+                self.attrs=None
+                self.query=None
+            def handle_starttag(self,tag,attrs):
+                attrs=dict(attrs)
+                if tag=="form" and attrs.get("id")=="yandex-search-form":
+                    self.active=True
+                    self.attrs=attrs
+                elif self.active and tag=="input":
+                    self.query=attrs
+            def handle_endtag(self,tag):
+                if tag=="form":
+                    self.active=False
+        parser=SearchForm()
+        parser.feed(DASHBOARD)
+        self.assertEqual(parser.attrs["action"],"https://books.yandex.ru/search")
+        self.assertEqual(parser.attrs["method"],"get")
+        self.assertEqual(parser.attrs["target"],"_blank")
+        self.assertIn("noopener",parser.attrs["rel"])
+        self.assertEqual(parser.query["name"],"query")
+        self.assertIn('id="yandexadd"',DASHBOARD)
+
     def test_ui005_shared_shell_and_dialogs(self):
         from server.dashboard import DASHBOARD
         from server.user_ui import USERS_ADMIN

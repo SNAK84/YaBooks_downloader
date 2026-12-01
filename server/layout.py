@@ -47,6 +47,7 @@ body:has(.appheader)>h1,body:has(.appheader)>small{display:none}
 .workspace .accountpopup a,.workspace .accountpopup button{font:inherit;text-align:left;text-decoration:none;color:inherit;padding:12px;min-height:44px;box-sizing:border-box;border:0;border-radius:7px;margin:0;background:transparent}
 .workspace .accountpopup a:hover,.workspace .accountpopup button:hover{background:var(--muted)}
 .workspace .maincolumn{min-width:0}
+.workspace .source-divider{border:0;border-top:1px solid var(--line);margin:18px 0}
 .workspace .toolbar{margin:0 0 16px;padding:0;border:0;min-height:54px}
 .workspace .toolbar h2{font-size:26px;letter-spacing:-.4px}
 .workspace .toolbar p{color:var(--app-muted);opacity:1}
