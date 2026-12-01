@@ -333,7 +333,7 @@ class Worker:
             nonlocal last_tick
             now=time.monotonic()
             delta=int((now-last_tick)*1000)
-            if delta>=1000 or force and delta>0:
+            if delta>=10000 or force and delta>0:
                 queue.add_elapsed(self.db,jid,delta)
                 last_tick=now
 

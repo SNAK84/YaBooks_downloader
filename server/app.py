@@ -2,6 +2,7 @@
 import os
 import json
 import sqlite3
+import logging
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from uuid import uuid4
@@ -16,8 +17,16 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.25"
+VERSION = "2.0.0-alpha.25.1"
 SCHEMA_VERSION = 13
+LOG = logging.getLogger(__name__)
+
+
+def database_busy(exc):
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(code, int):
+        return (code & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    return str(exc).lower() in ("database is locked", "database table is locked", "database schema is locked")
 
 
 def connect(path: Path):
@@ -260,7 +269,7 @@ body:has(.workspace)>small{font-size:12px}
  .workspace .profilecard summary{overflow-wrap:anywhere}.workspace .profilecard summary strong{margin-right:12px}.workspace .profilecard summary small{display:block;margin-left:17px;margin-top:3px;opacity:.75}.workspace .profilecard .widefield{grid-column:1/-1}.workspace .profilecard .fieldgrid{margin-top:10px}.workspace .profilecard input:not([type=checkbox]){display:block;width:100%;margin-top:5px}.workspace .subtle{font-size:.85rem;color:var(--accent);border:0;background:transparent}
 @media(max-width:740px){.workspace .layout{display:block}.workspace nav .navlabel{display:none}.workspace nav button{flex:1 1 135px}.workspace #jobs .jobcard{grid-template-columns:64px minmax(0,1fr);gap:10px;padding:10px}.workspace .jobart{width:64px;height:86px}.workspace .inputrow button{width:100%}.workspace .stats{gap:5px}.workspace .stat{padding:8px}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.25 · AUTH-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.25.1 · AUTH-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -286,6 +295,14 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     @app.exception_handler(storage.StorageError)
     async def storage_error(request,exc):
         return JSONResponse({"detail":str(exc)},status_code=409)
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def database_error(request, exc):
+        if not database_busy(exc):
+            LOG.error("Unexpected SQLite operation failure", exc_info=exc)
+            return JSONResponse({"detail":"database_error"}, status_code=500)
+        LOG.warning("SQLite temporarily busy: %s %s", request.method, request.url.path)
+        return JSONResponse({"detail":"database_busy"}, status_code=503, headers={"Retry-After":"3"})
 
     @app.middleware("http")
     async def headers(request, call_next):

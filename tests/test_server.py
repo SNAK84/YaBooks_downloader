@@ -41,6 +41,36 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(client.post("/api/v1/auth/logout", json={}).status_code, 200)
                 self.assertEqual(client.get("/api/v1/auth/me", cookies={COOKIE:token}).status_code, 401)
 
+    def test_queue_database_lock_is_retryable_and_preserves_session(self):
+        from contextlib import closing
+        from unittest.mock import patch
+        from server import auth
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            db_path=path/"yabooks.sqlite3"
+            with TestClient(create_app(path)) as client:
+                set_password(db_path,PASSWORD)
+                self.assertEqual(client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD}).status_code,200)
+                token=client.cookies.get(COOKIE)
+                with closing(sqlite3.connect(db_path,timeout=0.1)) as writer:
+                    writer.execute("BEGIN EXCLUSIVE")
+                    try:
+                        with patch.object(auth,"connect",side_effect=lambda p:sqlite3.connect(p,timeout=0.02)):
+                            response=client.get("/api/v1/downloads")
+                            self.assertEqual(response.status_code,503)
+                            self.assertEqual(response.json(),{"detail":"database_busy"})
+                            self.assertEqual(response.headers["retry-after"],"3")
+                            self.assertEqual(client.cookies.get(COOKIE),token)
+                    finally:
+                        writer.rollback()
+                self.assertEqual(client.get("/api/v1/downloads").status_code,200)
+                self.assertEqual(client.get("/api/v1/auth/me").status_code,200)
+                with patch.object(auth,"valid",side_effect=sqlite3.OperationalError("no such table: sessions")):
+                    response=client.get("/api/v1/downloads")
+                    self.assertEqual(response.status_code,500)
+                    self.assertEqual(response.json(),{"detail":"database_error"})
+                self.assertEqual(client.get("/api/v1/auth/me",cookies={COOKIE:"x"*43}).status_code,401)
+
     def test_migration_and_session_restart_reset(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

@@ -47,7 +47,7 @@ def migrate(db):
 
 
 def connect(path):
-    db = sqlite3.connect(path, timeout=5)
+    db = sqlite3.connect(path, timeout=10)
     db.row_factory = sqlite3.Row
     return db
 

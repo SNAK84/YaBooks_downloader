@@ -12,7 +12,7 @@ SESSION_SECONDS = 7 * 24 * 3600
 
 
 def connect(path):
-    return sqlite3.connect(path, timeout=5)
+    return sqlite3.connect(path, timeout=10)
 
 
 def migrate(db):
