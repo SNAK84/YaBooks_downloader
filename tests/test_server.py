@@ -2656,6 +2656,49 @@ class ServerTests(unittest.TestCase):
                     progress.end(part)
 
 
+    def test_serial_metadata_read_only(self):
+        import httpx
+        from unittest.mock import patch
+        from server import yandex
+        from server.dashboard import DASHBOARD
+        uid="serial123"
+        calls=[]
+        def handler(request):
+            self.assertEqual(request.url.host,"api.bookmate.yandex.net")
+            self.assertEqual(request.headers["auth-token"],"synthetic")
+            calls.append(request.url.path)
+            if request.url.path=="/api/v5/books/"+uid:
+                return httpx.Response(200,json={"book":{"title":"Synthetic serial","source_type":"serial","episodes_count":51,"state":"not_completed","can_be_read":True}})
+            self.assertEqual(request.url.path,"/api/v5/books/"+uid+"/episodes")
+            page=int(request.url.params["page"])
+            start=1 if page==1 else 51
+            end=51 if page==1 else 52
+            return httpx.Response(200,json={"episodes":[{"uuid":"episode"+str(i),"source_type":"serial_episode","parent_uuid":uid,"position":i,"title":"Chapter "+str(i),"can_be_read":i!=10} for i in range(start,end)]})
+        with patch.object(yandex,"enabled",return_value=True),patch.object(yandex,"read_token",return_value="synthetic"):
+            for url in ("https://books.yandex.ru/serials/"+uid,
+                        "https://books.yandex.ru/reader/"+uid+"?resource=serial&episode=10&episode_uuid=episode10",
+                        "https://books.yandex.ru/books/"+uid):
+                result=yandex.inspect_book(url,httpx.MockTransport(handler))
+                self.assertEqual(result["kind"],"serial")
+                self.assertEqual(result["source_url"],"https://books.yandex.ru/serials/"+uid)
+                self.assertEqual(len(result["episodes"]),51)
+                self.assertEqual(result["episodes"][50]["position"],51)
+                self.assertFalse(result["episodes"][9]["can_be_read"])
+                self.assertFalse(result["export_supported"])
+            self.assertEqual(len(calls),9)
+            self.assertTrue(all("/content/" not in path for path in calls))
+            for bad in ("https://evil.example/serials/"+uid,
+                        "https://books.yandex.ru/reader/"+uid+"?resource=serial&resource=book",
+                        "https://books.yandex.ru/serials/"+uid+"?token=bad"):
+                with self.assertRaisesRegex(yandex.AdapterError,"yandex_invalid_reference"):
+                    yandex.inspect_book(bad,httpx.MockTransport(handler))
+            with self.assertRaises(yandex.AdapterError):
+                yandex.accepts_format("https://books.yandex.ru/serials/"+uid,"epub")
+            with self.assertRaisesRegex(yandex.AdapterError,"serial_incomplete"):
+                yandex.inspect_serial_episodes(uid,2,"synthetic",httpx.MockTransport(lambda r:httpx.Response(200,json={"episodes":[{"uuid":"e1","source_type":"serial_episode","parent_uuid":"wrong","position":1}]})))
+        self.assertIn("serialBlocked()",DASHBOARD)
+        self.assertIn("check.disabled=item.format==='serial'",DASHBOARD)
+
     def test_collection_slug_and_series_pagination(self):
         import httpx
         from unittest.mock import patch

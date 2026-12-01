@@ -14,7 +14,7 @@ import subprocess
 import signal
 import time
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit, urljoin
+from urllib.parse import urlsplit, urlunsplit, urljoin, parse_qs
 from server import progress, audio_limits, resume_cache
 from contextlib import nullcontext
 
@@ -33,6 +33,7 @@ EXIT_ERRORS = {
     22:"invalid_cbz",23:"comic_export_unavailable",24:"comic_export_host_not_allowed",
     25:"audio_export_unavailable",26:"audio_incomplete",27:"audio_processing_failed",28:"audio_invalid_input",29:"audio_duration_mismatch",30:"audio_size_limit",
     31:"audio_access_denied",32:"audio_availability_unknown",33:"yandex_auth_required",34:"yandex_forbidden",35:"yandex_book_not_found",
+    48:"serial_export_not_supported",
     36:"audio_stream_only",37:"audio_file_origin_unsupported",38:"audio_offline_unavailable",39:"audio_file_incomplete",40:"non_public_address",41:"dns_failed",42:"tls_failed",43:"audio_disk_space",44:"audio_chapter_limit",45:"audio_output_limit",46:"audio_source_limit",47:"audio_cache_unavailable",
 }
 VALIDATION_EXIT = {value:code for code,value in EXIT_ERRORS.items()}
@@ -157,9 +158,99 @@ def audio_export_status(book):
     return "ready"
 
 
+def inspection_reference(url):
+    """Recognize serial and reader URLs for metadata only; never authorize a job."""
+    try:
+        u=urlsplit(url)
+        if (u.scheme!="https" or u.hostname!="books.yandex.ru" or u.port not in (None,443)
+                or u.username or u.password or u.fragment):
+            raise ValueError()
+        m=re.fullmatch(r"/(serials|reader)/([A-Za-z0-9_-]{1,160})/?",u.path)
+        if not m:
+            reference(url)
+            return url,False,False
+        kind,uid=m.groups()
+        if kind=="serials":
+            if u.query:
+                raise ValueError()
+            serial=True
+        else:
+            q=parse_qs(u.query,keep_blank_values=True,strict_parsing=True,max_num_fields=3)
+            if q.get("resource") not in (["book"],["serial"]):
+                raise ValueError()
+            serial=q["resource"]==["serial"]
+            if serial:
+                if set(q)-{"resource","episode","episode_uuid"}:
+                    raise ValueError()
+                if "episode" in q and (len(q["episode"])!=1 or not re.fullmatch(r"[1-9][0-9]{0,5}",q["episode"][0])):
+                    raise ValueError()
+                if "episode_uuid" in q and (len(q["episode_uuid"])!=1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}",q["episode_uuid"][0])):
+                    raise ValueError()
+            elif set(q)!={"resource"}:
+                raise ValueError()
+        return "https://books.yandex.ru/books/"+slug_id(uid),serial,True
+    except ValueError:
+        raise AdapterError("yandex_invalid_reference") from None
+
+
+def inspect_serial_episodes(uid, total, token, transport=None):
+    """Bounded read-only catalogue lookup; no episode content requests."""
+    import httpx
+    from server.metadata import clean
+    if type(total) is not int or not 0<=total<=200:
+        raise AdapterError("serial_episodes_unavailable")
+    if total==0:
+        return []
+    items=[]
+    seen=set()
+    positions=set()
+    with httpx.Client(timeout=httpx.Timeout(15,connect=5),follow_redirects=False,
+                      trust_env=False,transport=transport,
+                      headers={"auth-token":token,"User-Agent":"YaBooks-Server/2","Accept":"application/json"}) as client:
+        for page in range(1,5):
+            with client.stream("GET",API_ROOT+"books/"+uid+"/episodes",
+                               params={"per_page":50,"page":page}) as response:
+                if response.status_code in (401,403):
+                    raise AdapterError("yandex_auth_required" if response.status_code==401 else "yandex_forbidden")
+                if response.status_code==429:
+                    raise AdapterError("yandex_rate_limit")
+                if 300<=response.status_code<400:
+                    raise AdapterError("yandex_http_redirect")
+                if response.status_code!=200:
+                    raise AdapterError("serial_episodes_unavailable")
+                raw=bytearray()
+                for chunk in response.iter_bytes(65536):
+                    raw.extend(chunk)
+                    if len(raw)>MAX_METADATA*4:
+                        raise AdapterError("yandex_invalid_metadata")
+            data=json.loads(raw)
+            rows=data.get("episodes") if isinstance(data,dict) else None
+            if not isinstance(rows,list) or not rows or len(rows)>50:
+                raise AdapterError("serial_incomplete")
+            for row in rows:
+                if not isinstance(row,dict):
+                    raise AdapterError("serial_incomplete")
+                ident=row.get("uuid")
+                pos=row.get("position")
+                if (row.get("source_type")!="serial_episode" or row.get("parent_uuid")!=uid
+                        or not isinstance(ident,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}",ident)
+                        or ident in seen or type(pos) is not int or not 1<=pos<=total or pos in positions):
+                    raise AdapterError("serial_incomplete")
+                seen.add(ident)
+                positions.add(pos)
+                items.append({"title":clean(row.get("title")) or "Эпизод "+str(pos),"position":pos,
+                              "can_be_read":row.get("can_be_read") if isinstance(row.get("can_be_read"),bool) else None})
+            if len(items)==total:
+                return sorted(items,key=lambda item:item["position"])
+            if len(items)>total or len(rows)<50:
+                raise AdapterError("serial_incomplete")
+    raise AdapterError("serial_incomplete")
+
+
 def inspect_book(url, transport=None):
     """Read only bounded book metadata from the existing client's service host."""
     import httpx
+    url,requested_serial,canonicalized=inspection_reference(url)
     uid=reference(url)
     fmt=source_format(url)
     kind="audiobook" if fmt=="audio" else "comicbook" if fmt=="cbz" else "book"
@@ -208,6 +299,19 @@ def inspect_book(url, transport=None):
         result={"title":safe(book["title"]),"format":fmt,"authors":", ".join(names)[:500],
                 "description":safe(book.get("annotation"),2000),
                 "can_be_read":book.get("can_be_read") if isinstance(book.get("can_be_read"),bool) else None}
+        if requested_serial and book.get("source_type")!="serial":
+            raise AdapterError("yandex_invalid_reference")
+        if fmt=="epub" and book.get("source_type")=="serial":
+            total=book.get("episodes_count")
+            result.update({"kind":"serial","format":"serial","source_url":"https://books.yandex.ru/serials/"+uid,
+                           "episodes_count":total,"state":safe(book.get("state"),80),
+                           "episodes":[],"export_supported":False})
+            # Never enumerate restricted resources. Unknown or denied access is
+            # shown as metadata only rather than attempting an episode request.
+            if book.get("can_be_read") is True:
+                result["episodes"]=inspect_serial_episodes(uid,total,token,transport)
+        elif canonicalized:
+            result["source_url"]=url
         if fmt=="audio":
             result["audio_export_status"]=audio_export_status(book)
             result["can_be_listened"]=book.get("can_be_listened") if isinstance(book.get("can_be_listened"),bool) else None
@@ -251,8 +355,9 @@ def inspect_collection(url,transport=None):
         if not plural or not isinstance(ident,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}",ident) or (typ,ident) in seen:
             return
         seen.add((typ,ident))
-        items.append({"source_url":"https://books.yandex.ru/"+plural+"/"+ident,"title":clean(resource.get("title")) or ident,
-                      "format":{"book":"epub","audiobook":"audio","comicbook":"cbz"}[typ],
+        serial=typ=="book" and resource.get("source_type")=="serial"
+        items.append({"source_url":"https://books.yandex.ru/"+("serials" if serial else plural)+"/"+ident,"title":clean(resource.get("title")) or ident,
+                      "format":"serial" if serial else {"book":"epub","audiobook":"audio","comicbook":"cbz"}[typ],
                       "position":clean(str(row.get("position_label") or row.get("position") or (index if kind=="series" else "")))})
     token=read_token()
     try:
@@ -503,6 +608,8 @@ async def export_epub(url, target, mode=None, report=progress.noop, quality="max
             return await export_audio(client,info,details,url,target,mode,prepare_audio,report,quality,bitrate,vbr)
         if not isinstance(book,dict) or book.get("can_be_read") is not True:
             return 3
+        if fmt=="epub" and book.get("source_type")=="serial":
+            return VALIDATION_EXIT["serial_export_not_supported"]
         if fmt=="cbz":
             # Only a service-provided archive, never reconstructed viewer pages.
             # A separate permission to export is required by the job API.
