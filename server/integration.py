@@ -76,12 +76,12 @@ def audio_export_dir(db_path):
         return None
 
 
-def export_local(path, job_id):
+def export_local(path, job_id, *, repeat=False):
     job=queue.get(path,job_id)
     settings=storage.load(path)
     if job["format"] in audio_export.FORMATS:
-        return audio_export.export(path,job,audio_export_dir(path),settings.export_audio_layout,settings.export_audio_template)
-    return export(path,job_id,export_dir(path),layout=settings.export_layout,template=settings.export_template)
+        return audio_export.export(path,job,audio_export_dir(path),settings.export_audio_layout,settings.export_audio_template,repeat=repeat)
+    return export(path,job_id,export_dir(path),layout=settings.export_layout,template=settings.export_template,repeat=repeat)
 
 
 def export_status(path, job_id):
@@ -90,7 +90,7 @@ def export_status(path, job_id):
     return {"exported":bool(row),"filename":row[0] if row else None,"exported_at":row[1] if row else None}
 
 
-def export(path, job_id, dest, layout="flat", *, legacy_name=False, template=""):
+def export(path, job_id, dest, layout="flat", *, legacy_name=False, template="", repeat=False):
     if dest is None:
         raise HTTPException(409,"Export disabled")
     job=queue.get(path,job_id)
@@ -100,11 +100,12 @@ def export(path, job_id, dest, layout="flat", *, legacy_name=False, template="")
         raise HTTPException(503,"Export directory unavailable")
     temp=None
     try:
-        # Keep the existing handoff ledger, including consumed files.
+        # Machine handoff remains idempotent. Explicit manual repeats use current settings.
         with closing(sqlite3.connect(path,timeout=5)) as db:
             row=db.execute("SELECT filename,exported_at FROM exports WHERE job_id=?",(job_id,)).fetchone()
-            if row:
+            if row and not repeat:
                 return {"exported":True,"filename":row[0],"exported_at":row[1],"already_exported":True}
+            previous=row
         source=storage.result_file(path,job)
         if template and not legacy_name:
             parts=export_naming.render(template,job,"epub")
@@ -144,7 +145,7 @@ def export(path, job_id, dest, layout="flat", *, legacy_name=False, template="")
         with closing(sqlite3.connect(path,timeout=5)) as db,db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT filename,exported_at FROM exports WHERE job_id=?",(job_id,)).fetchone()
-            if row:
+            if row and (not repeat or row!=previous):
                 return {"exported":True,"filename":row[0],"exported_at":row[1],"already_exported":True}
             current=db.execute("SELECT status,size_bytes,format FROM jobs WHERE id=?",(job_id,)).fetchone()
             if current!=("completed",job["size_bytes"],"epub"):
@@ -157,7 +158,7 @@ def export(path, job_id, dest, layout="flat", *, legacy_name=False, template="")
             audio_export.publish_noreplace(temp,final)
             now=int(time.time())
             filename="/".join(parts)
-            db.execute("INSERT INTO exports VALUES (?,?,?)",(job_id,filename,now))
+            db.execute("INSERT INTO exports VALUES (?,?,?) ON CONFLICT(job_id) DO UPDATE SET filename=excluded.filename,exported_at=excluded.exported_at",(job_id,filename,now))
             return {"exported":True,"filename":filename,"exported_at":now,"already_exported":False}
     except FileExistsError:
         raise HTTPException(409,"Export destination already exists") from None

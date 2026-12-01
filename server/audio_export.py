@@ -130,7 +130,7 @@ def publish_noreplace(stage, final):
         raise OSError(err, os.strerror(err))
 
 
-def export(path, job, dest, layout="author_series_book", template=""):
+def export(path, job, dest, layout="author_series_book", template="", *, repeat=False):
     if job["status"] != "completed" or job["format"] not in FORMATS:
         raise HTTPException(409, "Completed audiobook required")
     if dest is None:
@@ -142,8 +142,9 @@ def export(path, job, dest, layout="author_series_book", template=""):
     try:
         with closing(sqlite3.connect(path, timeout=5)) as db:
             row = db.execute("SELECT filename,exported_at FROM exports WHERE job_id=?", (jid,)).fetchone()
-            if row:
+            if row and not repeat:
                 return {"exported": True, "filename": row[0], "exported_at": row[1], "already_exported": True}
+            previous = row
         source = storage.result_file(path, job)
         parts = export_naming.render(template,job,"audio") if template else relative_parts(job, layout)
         parent = parent_directory(dest, parts[:-1])
@@ -167,7 +168,7 @@ def export(path, job, dest, layout="author_series_book", template=""):
         with closing(sqlite3.connect(path, timeout=5)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT filename,exported_at FROM exports WHERE job_id=?", (jid,)).fetchone()
-            if row:
+            if row and (not repeat or row != previous):
                 return {"exported": True, "filename": row[0], "exported_at": row[1], "already_exported": True}
             current = db.execute("SELECT status,size_bytes,format FROM jobs WHERE id=?", (jid,)).fetchone()
             if current != ("completed", job["size_bytes"], job["format"]):
@@ -181,7 +182,7 @@ def export(path, job, dest, layout="author_series_book", template=""):
             publish_noreplace(stage, final)
             now = int(time.time())
             filename = "/".join(parts)
-            db.execute("INSERT INTO exports VALUES (?,?,?)", (jid, filename, now))
+            db.execute("INSERT INTO exports VALUES (?,?,?) ON CONFLICT(job_id) DO UPDATE SET filename=excluded.filename,exported_at=excluded.exported_at", (jid, filename, now))
             return {"exported": True, "filename": filename, "exported_at": now, "already_exported": False}
     except (zipfile.BadZipFile, ValueError, RuntimeError):
         raise HTTPException(409, "Invalid audiobook archive") from None

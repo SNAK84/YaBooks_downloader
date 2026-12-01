@@ -18,7 +18,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.28.3"
+VERSION = "2.0.0-alpha.28.4"
 SCHEMA_VERSION = 14
 LOG = logging.getLogger(__name__)
 
@@ -276,7 +276,7 @@ body:has(.workspace)>small{font-size:12px}
 @media(max-width:420px){.workspace .userspage .useractions{grid-template-columns:1fr}.workspace .userspage .usercard{padding:10px}.workspace .userspage .userpasswordform{padding:10px}.workspace .toolbar h2{font-size:21px}}
 .login-password{display:flex;gap:8px;align-items:center}.login-password input{flex:1;min-width:0;font-size:16px}.login-password button{margin:0;min-height:44px;flex:none}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.28.3 · BOOKORBIT-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.28.4 · BOOKORBIT-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -838,10 +838,10 @@ history.replaceState(null,'',location.pathname);
         return {"revoked":True}
 
     @app.post("/api/v1/exports/{job_id}")
-    def export_job(request: Request, job_id: str):
+    def export_job(request: Request, job_id: str, repeat: bool=False):
         require(request)
         require_json(request)
-        return integration.export_local(db_path,job_id)
+        return integration.export_local(db_path,job_id,repeat=repeat)
 
     @app.get("/api/v1/integration/catalogs")
     def external_catalogs(request: Request):

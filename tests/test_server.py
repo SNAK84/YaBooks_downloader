@@ -973,6 +973,56 @@ class ServerTests(unittest.TestCase):
                 self.assertFalse(list(drop.rglob(".yabooks-*")))
                 self.assertEqual(client.post(url,json={"export_layout":"../../evil"}).status_code,422)
 
+    def test_manual_repeat_export_uses_current_template(self):
+        import zipfile
+        from unittest.mock import patch
+        from server import integration, queue, storage
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            drop=root/"drop"
+            drop.mkdir()
+            with patch.object(storage,"EXPORT_ROOT",drop), TestClient(create_app(root)) as client:
+                db=root/"yabooks.sqlite3"
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                settings={"export":"/bookorbit-drop","export_audio":"/bookorbit-drop",
+                          "export_template":"New/{title}","export_audio_template":"Audio/{title}"}
+                self.assertEqual(client.post("/api/v1/settings/storage",json=settings).status_code,200)
+                for fmt,title,target in (("epub","Книга","New/Книга.epub"),("mp3","Аудио","Audio/Аудио")):
+                    job=queue.create(db,"https://example.org/"+fmt,title,fmt)
+                    queue.claim(db,("pending",))
+                    src=root/"results"/(job["id"]+(".epub" if fmt=="epub" else ".zip"))
+                    if fmt=="epub":
+                        src.write_bytes(b"fixture")
+                    else:
+                        with zipfile.ZipFile(src,"w") as z:
+                            z.writestr("01.mp3",b"chapter")
+                    queue.finish(db,job["id"],"completed",src.stat().st_size)
+                    oldname="Old ["+job["id"]+"].epub"
+                    with sqlite3.connect(db) as conn:
+                        conn.execute("INSERT INTO exports VALUES (?,?,?)",(job["id"],oldname,1))
+                    url="/api/v1/exports/"+job["id"]
+                    self.assertEqual(client.post(url,json={}).json()["filename"],oldname)
+                    self.assertFalse((drop/target).exists())
+                    result=client.post(url+"?repeat=true",json={})
+                    self.assertEqual(result.status_code,200,result.text)
+                    self.assertFalse(result.json()["already_exported"])
+                    self.assertEqual(result.json()["filename"],target)
+                    actual=drop/target if fmt=="epub" else drop/target/"01.mp3"
+                    expected=b"fixture" if fmt=="epub" else b"chapter"
+                    self.assertEqual(actual.read_bytes(),expected)
+                    self.assertEqual(integration.export_status(db,job["id"])["filename"],target)
+                    self.assertEqual(client.post(url+"?repeat=true",json={}).status_code,409)
+                    self.assertEqual(actual.read_bytes(),expected)
+                    actual.unlink()
+                    if fmt=="mp3":
+                        (drop/target).rmdir()
+                    self.assertTrue(client.post(url,json={}).json()["already_exported"])
+                    self.assertEqual(client.post(url+"?repeat=true",json={}).status_code,200)
+                    self.assertEqual(actual.read_bytes(),expected)
+                    self.assertTrue(src.exists())
+                self.assertFalse(list(drop.rglob(".yabooks-*")))
+
     def test_integration_key_scope_and_export(self):
         from server import integration, queue
         from unittest.mock import patch

@@ -18,3 +18,7 @@ The UI uses generic export labels. EPUB is copied byte-for-byte into a temporary
 ## alpha.28.3 — export templates
 
 Separate Export settings group. Manual export accepts bounded relative templates with author, series, number, title and book tokens. The final component contains title or book; EPUB adds .epub and audio uses the last component as book directory. Empty standalone token components are omitted; names sanitized. Server previews the same renderer with synthetic metadata, including missing series/author. Legacy layout applies when no custom template is stored. Machine EPUB API remains flat. No source deletion, overwrite or automatic repeat export.
+
+## alpha.28.4 — explicit manual repeat
+
+A historical ledger entry is returned by default, even if an importer consumed the file. The manual UI offers a second explicit confirmation and POST /api/v1/exports/{id}?repeat=true. This uses current paths/templates and updates the latest handoff only after successful no-overwrite publication. Existing destination files are not changed; failure preserves the previous ledger. Machine integration endpoint remains idempotent and has no repeat option.
