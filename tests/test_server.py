@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -37,7 +38,8 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(admin.post("/api/v1/users",json={"username":"admin","password":PASSWORD}).status_code,422)
                 payload={"source_url":"https://example.org/shared.epub","format":"epub","provider":"direct","title":"Shared"}
                 job=admin.post("/api/v1/downloads",json=payload).json()
-                with TestClient(app) as user:
+                # Separate HTTP cookies, same running application lifespan.
+                with closing(TestClient(app)) as user:
                     self.assertEqual(user.post("/api/v1/auth/login",json={"username":"alice","password":PASSWORD}).status_code,200)
                     self.assertEqual(user.get("/api/v1/auth/me").json()["role"],"user")
                     self.assertIn('id="pagetitle">Добавить книги',user.get("/").text)
@@ -144,7 +146,8 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(client.post("/api/v1/auth/login",json={"username":"admin","password":"Test1!"}).status_code,200)
                 self.assertIn("Сменить пароль администратора",client.get("/users").text)
                 self.assertEqual(client.post("/api/v1/users",json={"username":"reader","password":"Test1!"}).status_code,201)
-                with TestClient(app) as user:
+                # Separate HTTP cookies, same running application lifespan.
+                with closing(TestClient(app)) as user:
                     self.assertEqual(user.post("/api/v1/auth/login",json={"username":"reader","password":"Test1!"}).status_code,200)
                     self.assertEqual(user.post(change,json={"current_password":"Test1!","password":"New1!x"}).status_code,403)
                     self.assertEqual(client.post(change,json={"current_password":"wrong","password":"New1!x"}).status_code,403)
