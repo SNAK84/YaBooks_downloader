@@ -34,6 +34,8 @@ jobs:
           node --check /tmp/yabooks-dashboard.js
           python -c 'from server.user_ui import USERS_ADMIN; from pathlib import Path; Path("/tmp/yabooks-users.js").write_text(USERS_ADMIN.split("<script>",1)[1].split("</script>",1)[0],encoding="utf-8")'
           node --check /tmp/yabooks-users.js
+          python -c 'from server.user_ui import ADMIN_SETUP; from pathlib import Path; Path("/tmp/yabooks-setup.js").write_text(ADMIN_SETUP.split("<script>",1)[1].split("</script>",1)[0],encoding="utf-8")'
+          node --check /tmp/yabooks-setup.js
       - name: Validate single Compose configuration
         run: |
           docker compose config --quiet
@@ -57,13 +59,13 @@ jobs:
       - name: Export tested image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
         run: |
-          docker tag yabooks-ci ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.27.1
-          docker save ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.27.1 | gzip -1 > yabooks-alpha27-1-amd64.tar.gz
+          docker tag yabooks-ci ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.27.2
+          docker save ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.27.2 | gzip -1 > yabooks-alpha27-2-amd64.tar.gz
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
         with:
-          name: yabooks-alpha27-1-amd64
-          path: yabooks-alpha27-1-amd64.tar.gz
+          name: yabooks-alpha27-2-amd64
+          path: yabooks-alpha27-2-amd64.tar.gz
           retention-days: 14
       - name: Publish tested image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
@@ -71,5 +73,5 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.27.1
+          docker push ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.27.2
           docker logout ghcr.io

@@ -109,6 +109,53 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(client.post("/api/v1/auth/login",json={"username":"reader","password":"New1!x"}).status_code,200)
                 self.assertEqual(client.get("/users").status_code,403)
 
+    def test_browser_admin_setup_and_password_change(self):
+        from server import auth
+        from contextlib import closing
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            db=root/"yabooks.sqlite3"
+            app=create_app(root)
+            with TestClient(app) as client:
+                self.assertIn("Первичная настройка",client.get("/login").text)
+                self.assertIn("setup-code",client.get("/login").text)
+                setup="/api/v1/auth/setup"
+                change="/api/v1/auth/admin/password"
+                self.assertEqual(client.post(setup,json={"code":"x"*43,"password":"Test1!"}).status_code,403)
+                with patch.object(auth.time,"time",return_value=1000):
+                    expired=auth.issue_setup_code(db)
+                self.assertEqual(client.post(setup,json={"code":expired,"password":"Test1!"}).status_code,403)
+                old=auth.issue_setup_code(db)
+                code=auth.issue_setup_code(db)
+                self.assertNotEqual(old,code)
+                with closing(sqlite3.connect(db)) as conn:
+                    value=conn.execute("SELECT value FROM metadata WHERE key=?",(auth.SETUP_KEY,)).fetchone()[0]
+                    self.assertNotIn(code,value)
+                    self.assertTrue(value.endswith(auth.digest(code)))
+                self.assertEqual(client.post(setup,json={"code":old,"password":"Test1!"}).status_code,403)
+                self.assertEqual(client.post(setup,json={"code":code,"password":"bad"}).status_code,422)
+                self.assertEqual(client.post(setup,json={"code":code,"password":"Test1!"},headers={"sec-fetch-site":"cross-site"}).status_code,403)
+                self.assertEqual(client.post(setup,json={"code":code,"password":"Test1!"}).status_code,201)
+                self.assertEqual(client.post(setup,json={"code":code,"password":"New1!x"}).status_code,409)
+                with self.assertRaises(ValueError):
+                    auth.issue_setup_code(db)
+                self.assertEqual(client.post(change,json={"current_password":"Test1!","password":"New1!x"}).status_code,401)
+                self.assertEqual(client.post("/api/v1/auth/login",json={"username":"admin","password":"Test1!"}).status_code,200)
+                self.assertIn("Сменить пароль администратора",client.get("/users").text)
+                self.assertEqual(client.post("/api/v1/users",json={"username":"reader","password":"Test1!"}).status_code,201)
+                with TestClient(app) as user:
+                    self.assertEqual(user.post("/api/v1/auth/login",json={"username":"reader","password":"Test1!"}).status_code,200)
+                    self.assertEqual(user.post(change,json={"current_password":"Test1!","password":"New1!x"}).status_code,403)
+                    self.assertEqual(client.post(change,json={"current_password":"wrong","password":"New1!x"}).status_code,403)
+                    self.assertEqual(client.post(change,json={"current_password":"Test1!","password":"bad"}).status_code,422)
+                    self.assertEqual(client.post(change,json={"current_password":"Test1!","password":"New1!x"},headers={"sec-fetch-site":"cross-site"}).status_code,403)
+                    old_session=client.cookies.get(COOKIE)
+                    self.assertEqual(client.post(change,json={"current_password":"Test1!","password":"New1!x"}).status_code,200)
+                    self.assertEqual(client.get("/api/v1/auth/me",cookies={COOKIE:old_session}).status_code,401)
+                    self.assertEqual(user.get("/api/v1/auth/me").status_code,200)
+                    self.assertEqual(client.post("/api/v1/auth/login",json={"username":"admin","password":"New1!x"}).status_code,200)
+
     def test_auth_and_logout(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

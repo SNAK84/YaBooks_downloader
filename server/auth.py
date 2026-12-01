@@ -11,6 +11,8 @@ from uuid import uuid4
 
 ROUNDS = 600_000
 SESSION_SECONDS = 7 * 24 * 3600
+SETUP_TTL = 900
+SETUP_KEY = 'admin_setup_code'
 PASSWORD_MIN = 6
 PASSWORD_MAX = 128
 PASSWORD_SPECIAL = '!@#$%^&*-_'
@@ -63,6 +65,7 @@ def set_password(path: Path, password: str):
         db.execute("INSERT OR REPLACE INTO admin VALUES (1, ?, ?)", (salt, verifier))
         db.execute("DELETE FROM sessions WHERE owner_id='admin'")
         db.execute("DELETE FROM login_limit")
+        db.execute("DELETE FROM metadata WHERE key=?", (SETUP_KEY,))
 
 
 def configured(path):
@@ -160,3 +163,74 @@ def user_change(path, uid, action, password=None):
             raise ValueError("invalid_action")
         db.execute("DELETE FROM sessions WHERE owner_id=?",(uid,))
     return {"ok":True}
+
+
+def issue_setup_code(path):
+    """Local operator only. Never return the setup code via HTTP."""
+    code=secrets.token_urlsafe(32)
+    with closing(connect(path)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM admin WHERE id=1").fetchone():
+            raise ValueError("admin_exists")
+        db.execute("INSERT OR REPLACE INTO metadata VALUES (?,?)",
+                   (SETUP_KEY,str(int(time.time())+SETUP_TTL)+":"+digest(code)))
+    return code
+
+
+def create_admin(path,code,password):
+    if not valid_new_password(password):
+        raise ValueError("invalid_password")
+    if not isinstance(code,str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}",code):
+        raise ValueError("setup_code_invalid")
+    with closing(connect(path)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM admin WHERE id=1").fetchone():
+            raise ValueError("admin_exists")
+        row=db.execute("SELECT value FROM metadata WHERE key=?", (SETUP_KEY,)).fetchone()
+        if not row:
+            raise ValueError("setup_code_invalid")
+        try:
+            expires,expected=row[0].split(":",1)
+            if int(expires)<=int(time.time()) or not hmac.compare_digest(expected,digest(code)):
+                raise ValueError()
+        except (ValueError,TypeError):
+            raise ValueError("setup_code_invalid") from None
+        salt=secrets.token_hex(16)
+        db.execute("INSERT INTO admin VALUES (1,?,?)",(salt,derive(password,salt)))
+        db.execute("DELETE FROM metadata WHERE key=?", (SETUP_KEY,))
+        db.execute("DELETE FROM login_limit")
+        db.execute("DELETE FROM sessions WHERE owner_id='admin'")
+
+
+def change_admin_password(path,token,current,password):
+    """Reauthenticate and recheck the session inside the write transaction."""
+    if not valid_new_password(password):
+        return "invalid_password"
+    if not isinstance(current,str) or not 1<=len(current)<=PASSWORD_MAX:
+        return "invalid_current_password"
+    try:
+        current.encode("utf-8")
+    except UnicodeError:
+        return "invalid_current_password"
+    if not isinstance(token,str) or len(token)!=43:
+        return "session_expired"
+    with closing(connect(path)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        now=int(time.time())
+        if not db.execute("SELECT 1 FROM sessions WHERE digest=? AND owner_id='admin' AND expires>?",(digest(token),now)).fetchone():
+            return "session_expired"
+        limit=db.execute("SELECT count,until FROM login_limit WHERE id=1").fetchone()
+        count=limit[0] if limit and limit[1]>now else 0
+        until=limit[1] if limit and limit[1]>now else now+60
+        if count>=5:
+            return "rate_limited"
+        row=db.execute("SELECT salt,verifier FROM admin WHERE id=1").fetchone()
+        if not row or not hmac.compare_digest(derive(current,row[0]),row[1]):
+            db.execute("INSERT OR REPLACE INTO login_limit VALUES (1,?,?)",(count+1,until))
+            return "invalid_current_password"
+        salt=secrets.token_hex(16)
+        db.execute("UPDATE admin SET salt=?,verifier=? WHERE id=1",(salt,derive(password,salt)))
+        db.execute("DELETE FROM sessions WHERE owner_id='admin'")
+        db.execute("DELETE FROM login_limit")
+        db.execute("DELETE FROM metadata WHERE key=?", (SETUP_KEY,))
+    return "ok"

@@ -11,14 +11,14 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from server import auth, queue, engine, opds, metadata, covers, profiles, integration, yandex, yandex_oauth, audio_limits, storage
 from server.dashboard import DASHBOARD
-from server.user_ui import USERS_ADMIN
+from server.user_ui import USERS_ADMIN, ADMIN_SETUP
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.27.1"
+VERSION = "2.0.0-alpha.27.2"
 SCHEMA_VERSION = 14
 LOG = logging.getLogger(__name__)
 
@@ -276,7 +276,7 @@ body:has(.workspace)>small{font-size:12px}
 @media(max-width:420px){.workspace .userspage .useractions{grid-template-columns:1fr}.workspace .userspage .usercard{padding:10px}.workspace .userspage .userpasswordform{padding:10px}.workspace .toolbar h2{font-size:21px}}
 .login-password{display:flex;gap:8px;align-items:center}.login-password input{flex:1;min-width:0;font-size:16px}.login-password button{margin:0;min-height:44px;flex:none}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.27.1 · AUTH-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.27.2 · AUTH-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -928,6 +928,41 @@ history.replaceState(null,'',location.pathname);
             raise ValueError("invalid_fields")
         return body
 
+    @app.post("/api/v1/auth/setup",status_code=201)
+    async def setup_admin(request: Request):
+        require_json(request)
+        try:
+            body=await user_body(request)
+            if set(body)!={"code","password"}:
+                raise ValueError("invalid_fields")
+            from starlette.concurrency import run_in_threadpool
+            await run_in_threadpool(auth.create_admin,db_path,body["code"],body["password"])
+        except (ValueError,UnicodeError) as exc:
+            detail=str(exc) if str(exc) in ("admin_exists","setup_code_invalid","invalid_password","invalid_fields") else "invalid_fields"
+            raise HTTPException(409 if detail=="admin_exists" else 403 if detail=="setup_code_invalid" else 422,detail) from None
+        return {"created":True}
+
+    @app.post("/api/v1/auth/admin/password")
+    async def change_admin_password(request: Request):
+        require_admin(request)
+        require_json(request)
+        try:
+            body=await user_body(request)
+            if set(body)!={"current_password","password"}:
+                raise ValueError()
+        except (ValueError,UnicodeError):
+            raise HTTPException(422,"invalid_fields") from None
+        from starlette.concurrency import run_in_threadpool
+        status=await run_in_threadpool(auth.change_admin_password,db_path,request.cookies.get(COOKIE),body["current_password"],body["password"])
+        if status!="ok":
+            raise HTTPException({"invalid_password":422,"invalid_current_password":403,"session_expired":401,"rate_limited":429}[status],status)
+        oauth_flow.cancel()
+        implicit_flow.cancel()
+        callback_flow.cancel()
+        response=JSONResponse({"ok":True})
+        response.delete_cookie(COOKIE,path="/",secure=secure,httponly=True,samesite="strict")
+        return response
+
     @app.get("/api/v1/users")
     def users(request: Request):
         require_admin(request)
@@ -978,7 +1013,7 @@ history.replaceState(null,'',location.pathname);
         if auth.valid(db_path, request.cookies.get(COOKIE)):
             return RedirectResponse("/", status_code=303)
         if not auth.configured(db_path):
-            return page("<h2>Первичная настройка</h2><p>Администратор ещё не создан. Выполните в терминале сервера:</p><pre>docker compose exec yabooks python -m server.admin set-password</pre><a href='/login'>Обновить</a>")
+            return page(ADMIN_SETUP)
         return page("""<h2>Вход</h2><form id="login"><label for="user">Логин</label><input id="user" value="admin" autocomplete="username" required maxlength="64"><label for="pw">Пароль</label><div class="login-password"><input id="pw" type="password" autocomplete="current-password" required maxlength="128"><button id="show" type="button" aria-controls="pw" aria-pressed="false">Показать</button></div><button>Войти</button></form><p id="msg" role="status"></p>
 <script>
 const pw=document.getElementById('pw'),show=document.getElementById('show');show.onclick=()=>{const visible=pw.type==='password';pw.type=visible?'text':'password';show.textContent=visible?'Скрыть':'Показать';show.setAttribute('aria-pressed',String(visible))};
