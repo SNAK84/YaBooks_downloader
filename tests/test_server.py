@@ -2320,6 +2320,7 @@ class ServerTests(unittest.TestCase):
                 self.assertNotIn("synthetic",(cache/"1.json").read_text())
 
     def test_yandex_anonymous_catalogue_search(self):
+        import json
         import httpx
         from server import yandex_search, yandex
         from unittest.mock import patch
