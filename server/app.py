@@ -20,7 +20,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.30.5"
+VERSION = "2.0.0-alpha.30.6"
 SCHEMA_VERSION = 14
 LOG = logging.getLogger(__name__)
 
@@ -279,7 +279,7 @@ body:has(.workspace)>small{font-size:12px}
 .login-password{display:flex;gap:8px;align-items:center}.login-password input{flex:1;min-width:0;font-size:16px}.login-password button{margin:0;min-height:44px;flex:none}
 """ + UI_CSS + """</style>
 <script>""" + UI_JS + """</script>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.30.5 · SERIAL-003</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.30.6 · SERIAL-003</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -321,7 +321,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' https://api.bookmate.ru/assets/ https://api.bookmate.yandex.net/assets/; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
         return response
 
     def require(request):

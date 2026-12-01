@@ -7,6 +7,7 @@ No service credentials, private-account operations, redirects or retry on denial
 import json
 import re
 import threading
+from urllib.parse import urlsplit
 import httpx
 from server import metadata, yandex
 
@@ -73,6 +74,30 @@ TYPES = {
     "Series": ("series", "series"),
 }
 
+# The anonymous catalogue already returns Cover.url in its approved query.
+# Expose only ordinary public raster image links; do not fetch/proxy them.
+COVER_HOSTS = frozenset(("api.bookmate.ru", "api.bookmate.yandex.net"))
+COVER_PATH = re.compile(r"/assets/(?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_.-]+\.(?:png|jpe?g|webp|gif)", re.IGNORECASE)
+
+
+def public_cover_url(cover):
+    value=cover.get("url") if isinstance(cover,dict) else None
+    if not isinstance(value,str) or not 1<=len(value)<=2048 or not value.isascii() or any(ord(c)<=32 or ord(c)==127 for c in value) or chr(92) in value:
+        return None
+    try:
+        u=urlsplit(value)
+        if (u.scheme!="https" or u.hostname not in COVER_HOSTS or u.port is not None
+                or u.username or u.password or u.fragment or not COVER_PATH.fullmatch(u.path)
+                or ".." in u.path.split("/")):
+            return None
+        # The observed public cover links use only an image version hash.
+        if u.query and not re.fullmatch(r"image_hash=[a-fA-F0-9]{16,128}",u.query):
+            return None
+        return value
+    except ValueError:
+        return None
+
+
 def normalize(payload):
     if not isinstance(payload,dict) or payload.get("errors"):
         raise yandex.AdapterError("yandex_search_unavailable")
@@ -105,6 +130,9 @@ def normalize(payload):
         names=[metadata.clean(a.get("name")) for a in authors[:30] if isinstance(a,dict)] if isinstance(authors,list) else []
         item={"title":title,"authors":metadata.clean(", ".join(dict.fromkeys(n for n in names if n)),500),
               "format":fmt,"source_url":source_url}
+        cover_url=public_cover_url(book.get("cover"))
+        if cover_url:
+            item["cover_url"]=cover_url
         if fmt=="audio" and isinstance(entry.get("narrators"),list):
             narrators=[metadata.clean(a.get("name")) for a in entry["narrators"][:30] if isinstance(a,dict)]
             item["narrators"]=metadata.clean(", ".join(dict.fromkeys(n for n in narrators if n)),500)

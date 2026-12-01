@@ -160,11 +160,13 @@ function renderYandexSearch(){
   const heading=document.createElement('h4');heading.textContent=searchGroups[group]+' · '+items.length;section.append(heading);root.append(section);
   for(const item of items){
   const card=document.createElement('article');card.className='yandex-search-card';
+  const cover=document.createElement('span');cover.className='yandex-search-cover';cover.setAttribute('aria-hidden','true');cover.textContent=item.format==='audio'?'♫':item.format==='series'?'▤':'▧';
+  if(item.cover_url){const image=document.createElement('img');image.alt='';image.loading='lazy';image.decoding='async';image.referrerPolicy='no-referrer';image.width=64;image.height=96;image.addEventListener('error',()=>image.remove(),{once:true});image.src=item.cover_url;cover.append(image)}
   const info=document.createElement('div'),title=document.createElement('strong'),meta=document.createElement('p');
   title.textContent=item.title;meta.className='muted';meta.textContent=[item.authors,searchTypes[item.format],Number.isInteger(item.parts_count)?(item.format==='serial'?'Эпизодов: ':'Произведений: ')+item.parts_count:''].filter(Boolean).join(' · ');
   info.append(title,meta);if(item.narrators){const narrators=document.createElement('p');narrators.className='muted';narrators.textContent='Читает: '+item.narrators;info.append(narrators)}const choose=document.createElement('button');choose.type='button';choose.textContent=item.format==='serial'?'Оглавление':item.format==='series'?'Состав серии':'Выбрать';choose.className='primary';
   choose.onclick=()=>{$('yandexurl').value=item.source_url;$('yandexurl').dispatchEvent(new Event('input'));$('yandexurl').scrollIntoView({block:'center'});if(!$('yandexinspect').disabled)$('yandexinspect').click();else YaUI.notify('Ссылка выбрана. Подключите аккаунт Яндекс Книг для проверки.','info')};
-  const actions=document.createElement('div');actions.className='yandex-search-actions';const link=document.createElement('a');link.textContent='На сайте ↗';link.href=item.source_url;link.target='_blank';link.rel='noopener noreferrer';actions.append(choose,link);card.append(info,actions);section.append(card)
+  const actions=document.createElement('div');actions.className='yandex-search-actions';const link=document.createElement('a');link.textContent='На сайте ↗';link.href=item.source_url;link.target='_blank';link.rel='noopener noreferrer';actions.append(choose,link);card.append(cover,info,actions);section.append(card)
   }
  }
  const more=!!searchCursor&&searchItems.length<300;

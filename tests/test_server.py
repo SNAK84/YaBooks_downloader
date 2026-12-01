@@ -2332,7 +2332,7 @@ class ServerTests(unittest.TestCase):
             self.assertNotIn("authorization",request.headers)
             self.assertEqual(json.loads(request.content)["variables"]["query"]["query"],"Дозор")
             return httpx.Response(200,json={"data":{"search":{"page":[
-                {"__typename":"TextBook","book":{"uuid":"abc123","name":"Дозор","authors":[{"name":"Автор"}]}},
+                {"__typename":"TextBook","book":{"uuid":"abc123","name":"Дозор","authors":[{"name":"Автор"}],"cover":{"url":"https://api.bookmate.ru/assets/books-covers/ab/cd/abc123-ipad.png?image_hash=0123456789abcdef0123456789abcdef"}}},
                 {"__typename":"AudioBook","book":{"uuid":"audio123","name":"Дозор"},"narrators":[{"name":"Чтец"}]},
                 {"__typename":"Series","uuid":"series123","name":"Серия","items":{"total":3}},
                 {"__typename":"TextSerial","book":{"uuid":"serial123","name":"Сериал"},"episodes":{"total":9}},
@@ -2346,6 +2346,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(result["items"][3]["source_url"],"https://books.yandex.ru/serials/serial123")
         self.assertEqual(result["items"][3]["parts_count"],9)
         self.assertEqual(result["items"][0]["source_url"],"https://books.yandex.ru/books/abc123")
+        self.assertEqual(result["items"][0]["cover_url"],"https://api.bookmate.ru/assets/books-covers/ab/cd/abc123-ipad.png?image_hash=0123456789abcdef0123456789abcdef")
+        self.assertNotIn("cover_url",result["items"][1])
         self.assertEqual(result["next"],"next")
         self.assertEqual(len(calls),1)
         for status in (401,403,302,429):
@@ -2362,6 +2364,26 @@ class ServerTests(unittest.TestCase):
                 client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
                 with patch.object(yandex_search,"search",return_value=result):
                     self.assertEqual(client.post(url,json={}).json(),result)
+
+    def test_yandex_search_direct_cover_policy(self):
+        from server import yandex_search
+        from server.dashboard import DASHBOARD
+        good="https://api.bookmate.ru/assets/books-covers/a/b/test-ipad.png"
+        self.assertEqual(yandex_search.public_cover_url({"url":good}),good)
+        self.assertEqual(yandex_search.public_cover_url({"url":good.replace("api.bookmate.ru","api.bookmate.yandex.net")}),good.replace("api.bookmate.ru","api.bookmate.yandex.net"))
+        for bad in (good.replace("https:","http:"),good.replace("api.bookmate.ru","api.bookmate.ru.evil.example"),
+                    good.replace("api.bookmate.ru","user@api.bookmate.ru"),good.replace(".png",".svg"),
+                    good.replace("/assets/","/api/v5/"),good+"?auth-token=secret",good+"#fragment",
+                    good.replace("/a/b/","/../b/"),good.replace("/a/b/","/%2e%2e/b/"),"data:image/png;base64,abc"):
+            self.assertIsNone(yandex_search.public_cover_url({"url":bad}))
+        self.assertIn("image.loading='lazy'",DASHBOARD)
+        self.assertIn("image.referrerPolicy='no-referrer'",DASHBOARD)
+        self.assertIn("image.src=item.cover_url",DASHBOARD)
+        with tempfile.TemporaryDirectory() as tmp:
+            with TestClient(create_app(Path(tmp))) as client:
+                csp=client.get("/login").headers["Content-Security-Policy"]
+                self.assertIn("img-src 'self' https://api.bookmate.ru/assets/ https://api.bookmate.yandex.net/assets/;",csp)
+                self.assertIn("connect-src 'self';",csp)
 
     def test_yandex_public_search_handoff(self):
         from server.dashboard import DASHBOARD
