@@ -9,12 +9,12 @@ USERS_ADMIN = workspace_start("users") + """<main class="userspage">
 <form id="usercreate"><div class="fieldgrid"><label>Логин<input id="username" required maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Например, reader"></label><div id="createpassword"></div></div><div class="submitrow"><button id="createbutton" class="primary" type="submit" disabled>Создать пользователя</button></div></form></section>
 <p id="msg" role="status" aria-live="polite"></p>
 <section><div class="jobtools"><h3>Аккаунты</h3><button id="reloadusers" type="button">Обновить</button></div><div id="users"></div></section>
-</main></div></div>
+</main></div></div></div>
 <script>
 const $=id=>document.getElementById(id);
 const passwordPolicy=""" + json.dumps({"min": PASSWORD_MIN, "max": PASSWORD_MAX, "special": PASSWORD_SPECIAL}, ensure_ascii=False) + """;
 const labels={invalid_username:'Логин: латинские буквы, цифры, точка, дефис или подчёркивание.',username_exists:'Логин уже занят.',invalid_password:'Пароль не соответствует требованиям.',user_not_found:'Пользователь не найден.',invalid_fields:'Проверьте поля формы.',invalid_current_password:'Текущий пароль неверен.',rate_limited:'Слишком много попыток. Повторите через минуту.'};
-function report(message){$('msg').textContent=message}
+function report(message,kind='error'){YaUI.status('msg',message,kind)}
 async function api(path,body){const r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(r.status===401){location.replace('/login');throw Error('Сессия завершена')}let d;try{d=await r.json()}catch{throw Error('Сервер недоступен (HTTP '+r.status+')')}if(!r.ok)throw Error(labels[d.detail]||(r.status===403?'Недостаточно прав':r.status===503?'База данных временно занята':'Ошибка HTTP '+r.status));return d}
 function el(tag,cls,txt){const node=document.createElement(tag);if(cls)node.className=cls;if(txt!==undefined)node.textContent=txt;return node}
 function button(label,cls){const b=el('button',cls,label);b.type='button';return b}
@@ -44,12 +44,12 @@ function userCard(u){const card=el('article','usercard'),head=el('div','userhead
   return card
  }
  const details=el('details','advanced'),summary=el('summary','','Сменить пароль');details.append(summary);const form=el('form','userpasswordform'),save=button('Сохранить пароль','primary');save.type='submit';save.disabled=true;const pw=passwordField(form,'Новый пароль',ok=>save.disabled=!ok||busy);form.append(save);details.append(form);card.append(details);
- async function change(action,body){if(busy)return;setBusy(true);try{await api('/api/v1/users/'+encodeURIComponent(u.id)+'/'+action,body);report('Изменения сохранены.');await load()}catch(e){report(e.message)}finally{setBusy(false);pw.update()}}
+ async function change(action,body){if(busy)return;setBusy(true);try{await api('/api/v1/users/'+encodeURIComponent(u.id)+'/'+action,body);report('Изменения сохранены.','success');await load()}catch(e){report(e.message)}finally{setBusy(false);pw.update()}}
  form.onsubmit=async e=>{e.preventDefault();if(!pw.update()||busy)return;const value=pw.input.value;pw.clear();await change('password',{password:value})};
- const actions=el('div','useractions');for(const [action,label] of [[u.blocked?'unblock':'block',u.blocked?'Разблокировать':'Заблокировать'],['revoke','Завершить сеансы'],['delete','Удалить аккаунт']]){const b=button(label,action==='delete'?'danger':'');b.onclick=async()=>{if(busy||!confirm(label+'? Общие загрузки и файлы останутся.'))return;await change(action,action==='delete'?{confirm:true}:{})};actions.append(b)}card.append(actions);return card
+ const actions=el('div','useractions');for(const [action,label] of [[u.blocked?'unblock':'block',u.blocked?'Разблокировать':'Заблокировать'],['revoke','Завершить сеансы'],['delete','Удалить аккаунт']]){const b=button(label,action==='delete'?'danger':'');b.onclick=async()=>{if(busy||!await YaUI.ask(label+'? Общие загрузки и файлы останутся.',{title:'Управление аккаунтом',accept:label,danger:action==='delete'||action==='block'}))return;await change(action,action==='delete'?{confirm:true}:{})};actions.append(b)}card.append(actions);return card
 }
 async function load(){const d=await api('/api/v1/users');const list=$('users');list.replaceChildren(userCard({username:'admin',role:'admin',blocked:false}),...d.items.map(userCard));if(!d.items.length)list.append(el('p','muted','Дополнительных пользователей пока нет.'))}
-$('usercreate').onsubmit=async e=>{e.preventDefault();if(busy||!createdPassword.update())return;const body={username:$('username').value,password:createdPassword.input.value};createdPassword.clear();setBusy(true);try{await api('/api/v1/users',body);$('username').value='';report('Пользователь создан.');await load()}catch(e){report(e.message)}finally{setBusy(false)}};
+$('usercreate').onsubmit=async e=>{e.preventDefault();if(busy||!createdPassword.update())return;const body={username:$('username').value,password:createdPassword.input.value};createdPassword.clear();setBusy(true);try{await api('/api/v1/users',body);$('username').value='';report('Пользователь создан.','success');await load()}catch(e){report(e.message)}finally{setBusy(false)}};
 $('reloadusers').onclick=async()=>{if(busy)return;setBusy(true);try{await load()}catch(e){report(e.message)}finally{setBusy(false)}};
 $('logout').onclick=async()=>{try{await api('/api/v1/auth/logout',{});location.replace('/login')}catch(e){report(e.message)}};
 api('/api/v1/auth/me').then(d=>{$('accountname').textContent=d.username}).catch(e=>report(e.message));load().catch(e=>report(e.message));

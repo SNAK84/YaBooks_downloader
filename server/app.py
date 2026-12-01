@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from server import auth, queue, engine, opds, metadata, covers, profiles, integration, yandex, yandex_oauth, audio_limits, storage, export_naming
 from server.dashboard import DASHBOARD
+from server.layout import UI_CSS, UI_JS
 from server.user_ui import USERS_ADMIN, ADMIN_SETUP
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -18,7 +19,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.28.4"
+VERSION = "2.0.0-alpha.29"
 SCHEMA_VERSION = 14
 LOG = logging.getLogger(__name__)
 
@@ -275,8 +276,9 @@ body:has(.workspace)>small{font-size:12px}
 @media(max-width:740px){body:has(.workspace){margin:12px auto;padding:0 12px}.workspace nav a{flex:1 1 135px;min-height:44px}.workspace .userspage .fieldgrid{grid-template-columns:1fr}.workspace .userspage .submitrow button{width:100%}.workspace .userspage .useractions{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:420px){.workspace .userspage .useractions{grid-template-columns:1fr}.workspace .userspage .usercard{padding:10px}.workspace .userspage .userpasswordform{padding:10px}.workspace .toolbar h2{font-size:21px}}
 .login-password{display:flex;gap:8px;align-items:center}.login-password input{flex:1;min-width:0;font-size:16px}.login-password button{margin:0;min-height:44px;flex:none}
-</style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.28.4 · BOOKORBIT-002</small><section>""" + body + "</section></body></html>")
+""" + UI_CSS + """</style>
+<script>""" + UI_JS + """</script>
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.29 · UI-005</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:

@@ -2319,6 +2319,23 @@ class ServerTests(unittest.TestCase):
                 self.assertIn("/1.m4a",calls[-1])
                 self.assertNotIn("synthetic",(cache/"1.json").read_text())
 
+    def test_ui005_shared_shell_and_dialogs(self):
+        from server.dashboard import DASHBOARD
+        from server.user_ui import USERS_ADMIN
+        from server.layout import UI_JS
+        self.assertIn('id="source-tabs"',DASHBOARD)
+        self.assertIn('id="tab-direct"',DASHBOARD)
+        self.assertIn('id="download-tabs"',DASHBOARD)
+        self.assertIn("goTab('direct')",DASHBOARD)
+        for html in (DASHBOARD,USERS_ADMIN):
+            self.assertIn('class="accountpopup"',html)
+            self.assertIn('id="logout"',html)
+            self.assertIn("YaUI.ask(",html)
+            self.assertNotRegex(html,r"(?<![A-Za-z])(?:alert|confirm|prompt)\(")
+        self.assertIn("showModal()",UI_JS)
+        self.assertIn("resolve(accepted)",UI_JS)
+        self.assertIn("textContent=String(message)",UI_JS)
+
     def test_completed_job_card_layout(self):
         from server.dashboard import DASHBOARD
         result=DASHBOARD.split("function audioResult(",1)[1].split("function audioActions(",1)[0]
@@ -2505,7 +2522,7 @@ class ServerTests(unittest.TestCase):
         from server.dashboard import DASHBOARD
         restart=DASHBOARD.split("const restart=document.createElement('button');",1)[1].split("if(['completed','failed','canceled']",1)[0]
         self.assertIn("restart.textContent='Скачать заново'",restart)
-        self.assertIn("if(!confirm(",restart)
+        self.assertIn("if(!await YaUI.ask(",restart)
         self.assertIn("'/restart'",restart)
         self.assertIn("actions.insertBefore(restart,actions.lastElementChild)",restart)
         self.assertNotIn("more.append(restart)",restart)
