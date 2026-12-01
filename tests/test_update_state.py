@@ -48,6 +48,14 @@ class UpdateStateTests(unittest.TestCase):
         self.assertNotEqual(next_update["backup"], first["backup"])
         self.assertEqual(self.value(next_update["backup"]), "migrated")
 
+    def test_retry_when_compose_did_not_replace_container(self):
+        first = state.prepare(self.root, OLD, OID, NEW, NID)
+        state.prepare(self.root, NEW, NID, FIX, FID)
+        # Compose failed before replacing NEW with FIX.
+        retry = state.prepare(self.root, NEW, NID, FIX, FID)
+        self.assertEqual(retry["backup"], first["backup"])
+        self.assertEqual(retry["previous_id"], OID)
+
     def test_corrupt_backup_stops_retry(self):
         first = state.prepare(self.root, OLD, OID, NEW, NID)
         (self.root / first["backup"]).write_bytes(b"broken")

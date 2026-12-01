@@ -87,7 +87,7 @@ print("Healthy version:",d["version"])
 ' "${image##*:}"
     python3 scripts/update_state.py complete "$data" "$new_id" >/dev/null
     echo "== Clean previous YaBooks backups and unused version tags =="
-    find "$data" -maxdepth 1 -type f -name 'yabooks.sqlite3.pre-*.bak' ! -path "$backup" -print -delete
+    find "$data" -maxdepth 1 -type f -name 'yabooks.sqlite3.pre-*.bak' ! -name "${backup##*/}" -print -delete
     local images candidate users
     images=$(docker image ls "$repo" --format '{{.Repository}}:{{.Tag}}')
     while IFS= read -r candidate; do

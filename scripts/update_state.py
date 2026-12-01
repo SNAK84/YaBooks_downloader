@@ -87,6 +87,8 @@ def load(root):
     for key in ("previous_id", "target_id"):
         if not isinstance(state.get(key), str) or not IMAGE.fullmatch(state[key]):
             raise ValueError("Invalid image ID")
+    if "last_container_id" in state and (not isinstance(state["last_container_id"], str) or not IMAGE.fullmatch(state["last_container_id"])):
+        raise ValueError("Invalid previous attempt image ID")
     checked_db(root / state["backup"])
     return state
 
@@ -100,7 +102,7 @@ def prepare(root, old, old_id, new, new_id):
             raise ValueError("Invalid image ID")
     state = load(root)
     if state and state["status"] == "pending":
-        if old_id not in (state["previous_id"], state["target_id"]):
+        if old_id not in (state["previous_id"], state["target_id"], state.get("last_container_id")):
             raise ValueError("Unexpected container image during unfinished update; inspect the journal")
         # A retry (including a newer fixed build) keeps the original backup.
         state.update(target_image=new, target_id=new_id)
@@ -111,6 +113,7 @@ def prepare(root, old, old_id, new, new_id):
         state = dict(status="pending", backup=make_backup(root),
                      previous_image=old, previous_id=old_id,
                      target_image=new, target_id=new_id)
+    state["last_container_id"] = old_id
     atomic_json(root / STATE, state)
     return state
 
