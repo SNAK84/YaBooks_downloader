@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from server import auth, queue, engine, opds, metadata, covers, profiles, integration, yandex, yandex_oauth, audio_limits, storage, export_naming
 from server.dashboard import DASHBOARD
+from server import yandex_search
 from server.layout import UI_CSS, UI_JS
 from server.user_ui import USERS_ADMIN, ADMIN_SETUP
 from typing import Literal
@@ -19,7 +20,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.30"
+VERSION = "2.0.0-alpha.30.1"
 SCHEMA_VERSION = 14
 LOG = logging.getLogger(__name__)
 
@@ -278,7 +279,7 @@ body:has(.workspace)>small{font-size:12px}
 .login-password{display:flex;gap:8px;align-items:center}.login-password input{flex:1;min-width:0;font-size:16px}.login-password button{margin:0;min-height:44px;flex:none}
 """ + UI_CSS + """</style>
 <script>""" + UI_JS + """</script>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.30 · YANDEX-005</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.30.1 · YANDEX-005</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -661,6 +662,17 @@ history.replaceState(null,'',location.pathname);
         except yandex.AdapterError as exc:
             raise HTTPException(503,str(exc)) from None
         return {"configured":False}
+
+    @app.post("/api/v1/yandex/search")
+    def search_yandex_catalog(request: Request, q: str=Query(min_length=1,max_length=200),
+                              cursor: str=Query("",max_length=4096)):
+        require(request)
+        require_json(request)
+        try:
+            return yandex_search.search(q,cursor)
+        except yandex.AdapterError as exc:
+            code=str(exc)
+            raise HTTPException(422 if code=="yandex_invalid_search" else 429 if code=="yandex_rate_limit" else 502,code) from None
 
     @app.post("/api/v1/yandex/inspect")
     def yandex_inspect(request: Request, body: YandexInspect):

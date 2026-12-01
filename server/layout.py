@@ -48,6 +48,7 @@ body:has(.appheader)>h1,body:has(.appheader)>small{display:none}
 .workspace .accountpopup a:hover,.workspace .accountpopup button:hover{background:var(--muted)}
 .workspace .maincolumn{min-width:0}
 .workspace .source-divider{border:0;border-top:1px solid var(--line);margin:18px 0}
+.workspace .yandex-search-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;margin:6px 0;border:1px solid var(--line);border-radius:10px}.workspace .yandex-search-card>div{min-width:0;flex:1}.workspace .yandex-search-card p{margin:4px 0}.workspace .yandex-search-card button{flex:none}
 .workspace .toolbar{margin:0 0 16px;padding:0;border:0;min-height:54px}
 .workspace .toolbar h2{font-size:26px;letter-spacing:-.4px}
 .workspace .toolbar p{color:var(--app-muted);opacity:1}

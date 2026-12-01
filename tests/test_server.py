@@ -2319,6 +2319,44 @@ class ServerTests(unittest.TestCase):
                 self.assertIn("/1.m4a",calls[-1])
                 self.assertNotIn("synthetic",(cache/"1.json").read_text())
 
+    def test_yandex_anonymous_catalogue_search(self):
+        import httpx
+        from server import yandex_search, yandex
+        from unittest.mock import patch
+        calls=[]
+        def handler(request):
+            calls.append(request)
+            self.assertEqual(str(request.url),yandex_search.URL)
+            self.assertNotIn("auth-token",request.headers)
+            self.assertNotIn("authorization",request.headers)
+            self.assertEqual(json.loads(request.content)["variables"]["query"]["query"],"Дозор")
+            return httpx.Response(200,json={"data":{"search":{"page":[
+                {"__typename":"TextBook","book":{"uuid":"abc123","name":"Дозор","authors":[{"name":"Автор"}]}},
+                {"__typename":"AudioBook","book":{"uuid":"audio123","name":"Дозор"}},
+                {"__typename":"Series","uuid":"series123","name":"Серия"},
+                {"__typename":"User","uuid":"private","name":"Не показывать"},
+                {"__typename":"TextBook","book":{"uuid":"../bad","name":"Bad"}}
+            ],"cursor":"next"}}})
+        result=yandex_search.search("Дозор",transport=httpx.MockTransport(handler))
+        self.assertEqual([x["format"] for x in result["items"]],["epub","audio","series"])
+        self.assertEqual(result["items"][0]["source_url"],"https://books.yandex.ru/books/abc123")
+        self.assertEqual(result["next"],"next")
+        self.assertEqual(len(calls),1)
+        for status in (401,403,302,429):
+            with self.assertRaises(yandex.AdapterError):
+                yandex_search.search("Дозор",transport=httpx.MockTransport(lambda r:httpx.Response(status,headers={"Location":"https://example.org"})))
+        with self.assertRaises(yandex.AdapterError):
+            yandex_search.normalize({"errors":[{"message":"denied"}]})
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with TestClient(create_app(root)) as client:
+                url="/api/v1/yandex/search?q=Дозор"
+                self.assertEqual(client.post(url,json={}).status_code,401)
+                set_password(root/"yabooks.sqlite3",PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                with patch.object(yandex_search,"search",return_value=result):
+                    self.assertEqual(client.post(url,json={}).json(),result)
+
     def test_yandex_public_search_handoff(self):
         from server.dashboard import DASHBOARD
         from html.parser import HTMLParser
