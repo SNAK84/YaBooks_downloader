@@ -2656,6 +2656,60 @@ class ServerTests(unittest.TestCase):
                     progress.end(part)
 
 
+    def test_serial_merge_and_export(self):
+        import asyncio
+        import io
+        import zipfile
+        import httpx
+        from unittest.mock import patch
+        from server import yandex, engine, metadata, prepare_serial
+        def episode(label):
+            data=io.BytesIO()
+            with zipfile.ZipFile(data,"w") as z:
+                z.writestr("META-INF/container.xml",'<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+                z.writestr("book.opf",'<package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:rights>Test rights</dc:rights></metadata><manifest><item id="page" href="page.xhtml" media-type="application/xhtml+xml"/><item id="css" href="style.css" media-type="text/css"/><item id="toc" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest><spine toc="toc"><itemref idref="page"/></spine></package>')
+                z.writestr("page.xhtml",'<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Test</title><link rel="stylesheet" href="style.css"/></head><body><p id="start">'+label+'</p></body></html>')
+                z.writestr("style.css","p { color: black; }")
+                z.writestr("toc.ncx",'<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap><navPoint id="p"><navLabel><text>Section</text></navLabel><content src="page.xhtml#start"/></navPoint></navMap></ncx>')
+            return data.getvalue()
+        originals=[episode("First"),episode("Second")]
+        calls=[]
+        denied=False
+        def handler(req):
+            calls.append(req.url.path)
+            self.assertEqual(req.url.host,"api.bookmate.yandex.net")
+            self.assertEqual(req.headers["auth-token"],"synthetic")
+            if req.url.path=="/api/v5/books/serial123":
+                return httpx.Response(200,json={"book":{"title":"Synthetic serial","source_type":"serial","episodes_count":2,"can_be_read":True,"language":"en","authors":[{"name":"Author"}]}})
+            if req.url.path.endswith("/episodes"):
+                return httpx.Response(200,json={"episodes":[{"uuid":"episode"+str(i),"source_type":"serial_episode","parent_uuid":"serial123","position":i,"title":"Chapter "+str(i),"can_be_read":not denied or i==1} for i in (1,2)]})
+            for i in (1,2):
+                if req.url.path=="/api/v5/books/episode"+str(i)+"/content/v4":
+                    return httpx.Response(200,content=originals[i-1],headers={"content-type":"application/epub+zip"})
+            self.fail("unexpected request "+req.url.path)
+        with tempfile.TemporaryDirectory() as tmp,patch.object(yandex,"read_token",return_value="synthetic"):
+            root=Path(tmp)
+            target=root/"serial.epub"
+            url="https://books.yandex.ru/serials/serial123"
+            self.assertEqual(asyncio.run(yandex.export_epub(url,target,"epub",transport=httpx.MockTransport(handler))),0)
+            engine.validate(target,"epub",lambda:None)
+            self.assertEqual(metadata.read_epub(target)["book_title"],"Synthetic serial")
+            with zipfile.ZipFile(target) as z:
+                for i,raw in enumerate(originals,1):
+                    with zipfile.ZipFile(io.BytesIO(raw)) as original:
+                        self.assertEqual(z.read(f"OEBPS/e{i:03d}/page.xhtml"),original.read("page.xhtml"))
+                        self.assertEqual(z.read(f"OEBPS/e{i:03d}/style.css"),original.read("style.css"))
+                ncx=metadata.xml(z,"OEBPS/toc.ncx")
+                self.assertEqual(len(ncx.findall(prepare_serial.NCX+"navMap/"+prepare_serial.NCX+"navPoint")),2)
+                package=metadata.xml(z,"OEBPS/content.opf")
+                self.assertEqual(package.findtext(metadata.OPF+"metadata/"+metadata.DC+"rights"),"Test rights")
+            calls.clear()
+            denied=True
+            blocked=root/"denied.epub"
+            self.assertEqual(asyncio.run(yandex.export_epub(url,blocked,"epub",transport=httpx.MockTransport(handler))),49)
+            self.assertFalse(blocked.exists())
+            self.assertTrue(all("/content/" not in path for path in calls))
+
     def test_serial_metadata_read_only(self):
         import httpx
         from unittest.mock import patch
@@ -2684,7 +2738,7 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(len(result["episodes"]),51)
                 self.assertEqual(result["episodes"][50]["position"],51)
                 self.assertFalse(result["episodes"][9]["can_be_read"])
-                self.assertFalse(result["export_supported"])
+                self.assertTrue(result["export_supported"])
             self.assertEqual(len(calls),9)
             self.assertTrue(all("/content/" not in path for path in calls))
             for bad in ("https://evil.example/serials/"+uid,
@@ -2692,12 +2746,11 @@ class ServerTests(unittest.TestCase):
                         "https://books.yandex.ru/serials/"+uid+"?token=bad"):
                 with self.assertRaisesRegex(yandex.AdapterError,"yandex_invalid_reference"):
                     yandex.inspect_book(bad,httpx.MockTransport(handler))
-            with self.assertRaises(yandex.AdapterError):
-                yandex.accepts_format("https://books.yandex.ru/serials/"+uid,"epub")
+            self.assertTrue(yandex.accepts_format("https://books.yandex.ru/serials/"+uid,"epub"))
             with self.assertRaisesRegex(yandex.AdapterError,"serial_incomplete"):
                 yandex.inspect_serial_episodes(uid,2,"synthetic",httpx.MockTransport(lambda r:httpx.Response(200,json={"episodes":[{"uuid":"e1","source_type":"serial_episode","parent_uuid":"wrong","position":1}]})))
         self.assertIn("serialBlocked()",DASHBOARD)
-        self.assertIn("check.disabled=item.format==='serial'",DASHBOARD)
+        self.assertIn("serialEligible",DASHBOARD)
 
     def test_collection_slug_and_series_pagination(self):
         import httpx

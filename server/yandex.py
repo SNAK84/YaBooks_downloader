@@ -33,7 +33,7 @@ EXIT_ERRORS = {
     22:"invalid_cbz",23:"comic_export_unavailable",24:"comic_export_host_not_allowed",
     25:"audio_export_unavailable",26:"audio_incomplete",27:"audio_processing_failed",28:"audio_invalid_input",29:"audio_duration_mismatch",30:"audio_size_limit",
     31:"audio_access_denied",32:"audio_availability_unknown",33:"yandex_auth_required",34:"yandex_forbidden",35:"yandex_book_not_found",
-    48:"serial_export_not_supported",
+    48:"serial_export_not_supported",49:"serial_episode_denied",50:"serial_incomplete",51:"serial_episodes_unavailable",52:"serial_episode_invalid",53:"serial_merge_failed",
     36:"audio_stream_only",37:"audio_file_origin_unsupported",38:"audio_offline_unavailable",39:"audio_file_incomplete",40:"non_public_address",41:"dns_failed",42:"tls_failed",43:"audio_disk_space",44:"audio_chapter_limit",45:"audio_output_limit",46:"audio_source_limit",47:"audio_cache_unavailable",
 }
 VALIDATION_EXIT = {value:code for code,value in EXIT_ERRORS.items()}
@@ -54,7 +54,7 @@ def reference(url):
         u = urlsplit(url)
         if u.scheme != "https" or u.hostname != "books.yandex.ru" or u.port not in (None,443) or u.username or u.password or u.query or u.fragment:
             raise ValueError()
-        match = re.fullmatch(r"/(?:books|comicbooks|audiobooks)/([a-zA-Z0-9_-]{1,160})/?", u.path)
+        match = re.fullmatch(r"/(?:books|comicbooks|audiobooks|serials)/([a-zA-Z0-9_-]{1,160})/?", u.path)
         if not match:
             raise ValueError()
         value = match.group(1)
@@ -238,7 +238,7 @@ def inspect_serial_episodes(uid, total, token, transport=None):
                     raise AdapterError("serial_incomplete")
                 seen.add(ident)
                 positions.add(pos)
-                items.append({"title":clean(row.get("title")) or "Эпизод "+str(pos),"position":pos,
+                items.append({"uuid":ident,"title":clean(row.get("title")) or "Эпизод "+str(pos),"position":pos,
                               "can_be_read":row.get("can_be_read") if isinstance(row.get("can_be_read"),bool) else None})
             if len(items)==total:
                 return sorted(items,key=lambda item:item["position"])
@@ -305,7 +305,7 @@ def inspect_book(url, transport=None):
             total=book.get("episodes_count")
             result.update({"kind":"serial","format":"serial","source_url":"https://books.yandex.ru/serials/"+uid,
                            "episodes_count":total,"state":safe(book.get("state"),80),
-                           "episodes":[],"export_supported":False})
+                           "episodes":[],"export_supported":True})
             # Never enumerate restricted resources. Unknown or denied access is
             # shown as metadata only rather than attempting an episode request.
             if book.get("can_be_read") is True:
@@ -453,7 +453,7 @@ def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off",lim
         proc=subprocess.Popen([sys.executable,"-m","server.yandex",url,str(out),mode,quality,str(bitrate),vbr],start_new_session=True,
                               stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL,env=env)
-        deadline=time.monotonic()+(limits.timeout_minutes*60 if is_audio else 180)
+        deadline=time.monotonic()+(limits.timeout_minutes*60 if is_audio else 1800 if urlsplit(url).path.startswith("/serials/") else 180)
         try:
             while proc.poll() is None:
                 check()
@@ -608,8 +608,10 @@ async def export_epub(url, target, mode=None, report=progress.noop, quality="max
             return await export_audio(client,info,details,url,target,mode,prepare_audio,report,quality,bitrate,vbr)
         if not isinstance(book,dict) or book.get("can_be_read") is not True:
             return 3
+        if urlsplit(url).path.startswith("/serials/") and book.get("source_type")!="serial":
+            return VALIDATION_EXIT["serial_incomplete"]
         if fmt=="epub" and book.get("source_type")=="serial":
-            return VALIDATION_EXIT["serial_export_not_supported"]
+            return await export_serial(client,book,details,uid,target,report,token,transport=transport)
         if fmt=="cbz":
             # Only a service-provided archive, never reconstructed viewer pages.
             # A separate permission to export is required by the job API.
@@ -667,6 +669,52 @@ async def export_epub(url, target, mode=None, report=progress.noop, quality="max
         return 4
     finally:
         await client.close()
+
+
+async def export_serial(client,book,details,uid,target,report,token,*,transport=None):
+    """Only for an explicitly authorized export job. Recheck all episodes."""
+    from server import engine, prepare_serial
+    report("chapters")
+    episodes=await asyncio.to_thread(inspect_serial_episodes,uid,book.get("episodes_count"),token,transport)
+    if not episodes:
+        return VALIDATION_EXIT["serial_incomplete"]
+    if any(item.get("can_be_read") is not True for item in episodes):
+        return VALIDATION_EXIT["serial_episode_denied"]
+    total=0
+    started=time.monotonic()
+    with tempfile.TemporaryDirectory(prefix=".serial-episodes-",dir=target.parent) as tmp:
+        files=[]
+        for index,item in enumerate(episodes):
+            if index:
+                await asyncio.sleep(1)
+            part=Path(tmp)/f"{index+1:03d}.epub"
+            report("downloading",chapters_done=index,chapters_total=len(episodes),chapter=index+1,bytes_done=total)
+            async with client.client.stream("GET",API_ROOT+"books/"+item["uuid"]+"/content/v4",follow_redirects=False) as response:
+                if 300<=response.status_code<400:
+                    return 6
+                response.raise_for_status()
+                if response.status_code!=200 or response.headers.get("content-type","").split(";",1)[0].strip().lower()!="application/epub+zip":
+                    return VALIDATION_EXIT["serial_episode_invalid"]
+                length=response.headers.get("content-length","")
+                expected=int(length) if length.isdigit() and len(length)<12 and not response.headers.get("content-encoding") else 0
+                done=0
+                with part.open("xb") as out:
+                    async for chunk in response.aiter_bytes(65536):
+                        done+=len(chunk)
+                        if total+done>MAX_BYTES:
+                            return 13
+                        out.write(chunk)
+                        report("downloading",force=False,chapters_done=index,chapters_total=len(episodes),chapter=index+1,
+                               bytes_done=total+done,file_bytes=done,file_total=expected,rate=int((total+done)/max(.001,time.monotonic()-started)))
+                if not done or (expected and done!=expected):
+                    return VALIDATION_EXIT["serial_episode_invalid"]
+            engine.validate(part,"epub",lambda:None,repair_mimetype=True)
+            total+=done
+            files.append((item["title"],part))
+            report("downloading",chapters_done=index+1,chapters_total=len(episodes),bytes_done=total)
+        report("packaging",chapters_done=len(episodes),chapters_total=len(episodes),bytes_done=total)
+        prepare_serial.merge(files,target,details,"https://books.yandex.ru/serials/"+uid)
+    return 0
 
 
 API_HOST = "api.bookmate.yandex.net"

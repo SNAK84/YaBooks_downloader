@@ -20,7 +20,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.30.3"
+VERSION = "2.0.0-alpha.30.4"
 SCHEMA_VERSION = 14
 LOG = logging.getLogger(__name__)
 
@@ -279,7 +279,7 @@ body:has(.workspace)>small{font-size:12px}
 .login-password{display:flex;gap:8px;align-items:center}.login-password input{flex:1;min-width:0;font-size:16px}.login-password button{margin:0;min-height:44px;flex:none}
 """ + UI_CSS + """</style>
 <script>""" + UI_JS + """</script>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.30.3 · SERIAL-001</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.30.4 · SERIAL-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -401,6 +401,11 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
             if external or not job.export_authorized or job.format not in ("epub","cbz","m4a","mp3","m4b") or not yandex.enabled() or not yandex.configured():
                 raise HTTPException(422,"Yandex source unavailable or export not authorized")
             try:
+                normalized,serial,changed=yandex.inspection_reference(job.source_url)
+                if serial:
+                    job.source_url="https://books.yandex.ru/serials/"+yandex.reference(normalized)
+                elif changed:
+                    job.source_url=normalized
                 if not yandex.accepts_format(job.source_url,job.format):
                     raise yandex.AdapterError("yandex_invalid_reference")
             except yandex.AdapterError:
@@ -452,6 +457,11 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
             raise HTTPException(422,"Invalid batch")
         for j in body:
             try:
+                normalized,serial,changed=yandex.inspection_reference(j.source_url)
+                if serial:
+                    j.source_url="https://books.yandex.ru/serials/"+yandex.reference(normalized)
+                elif changed:
+                    j.source_url=normalized
                 if not yandex.accepts_format(j.source_url,j.format):
                     raise yandex.AdapterError("yandex_invalid_reference")
             except yandex.AdapterError:
