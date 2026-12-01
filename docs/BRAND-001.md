@@ -16,3 +16,5 @@ The existing GitHub fork is SNAK84/YaBooks_downloader; upstream Rennats/YaBooks_
 
 ## Approved visual direction (alpha.34.1)
 The operator selected the stacked-book B mark with magnifier, bookmark and speed lines. The design has been manually reconstructed as editable SVG paths from the approved raster reference; typography is a system sans-serif approximation, not an exact pixel trace. The square 512×512 SVG is server/bookfetch.svg; horizontal lockups are server/bookfetch-logo-light.svg and server/bookfetch-logo-dark.svg. All are self-contained vector assets, no embedded bitmap or external font. The login and shared header use the mark and a responsive HTML wordmark. Violet accents and navy-tinted neutral surfaces are used in both themes. Contrast regression tests check key foreground/background pairs. No data migration, repository transfer or container rename. Actual browser/TrueNAS UI acceptance remains pending.
+
+Next phase: [BRAND-002](BRAND-002.md), an isolated server candidate check and documented provenance limitations. No standalone publication yet.

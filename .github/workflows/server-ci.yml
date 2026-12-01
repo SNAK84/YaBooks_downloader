@@ -29,7 +29,8 @@ jobs:
           python -m unittest discover -s tests -p test_update_state.py -v
       - name: Check Python syntax
         run: python -m compileall -q server tests
-      - run: python -m unittest discover -s tests -p test_server.py -v
+      - name: Test server-only candidate without inherited CLI
+        run: python scripts/check_server_boundary.py
       - name: Check dashboard JavaScript syntax
         run: |
           python -c 'from server.dashboard import DASHBOARD; from pathlib import Path; Path("/tmp/yabooks-dashboard.js").write_text(DASHBOARD.split("<script>",1)[1].split("</script>",1)[0],encoding="utf-8")'
@@ -72,20 +73,20 @@ jobs:
           sed -e "s|/mnt/NVME/YaBooks/|$root/|g" -e 's|"8788:8788"|"127.0.0.1:18788:8788"|' deploy/truenas.yaml > "$root/compose.yaml"
           project=yabooks-truenas-ci
           trap 'docker compose -p "$project" -f "$root/compose.yaml" down; sudo rm -rf -- "$root"' EXIT
-          docker tag yabooks-ci ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.34.1
+          docker tag yabooks-ci ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.34.2
           docker compose -p "$project" -f "$root/compose.yaml" up -d --no-build --pull never --wait --wait-timeout 180
-          curl -fsS http://127.0.0.1:18788/api/v1/health | python -c 'import json,sys; d=json.load(sys.stdin); assert d["status"]=="ok" and d["database"]=="ready" and d["version"]=="2.0.0-alpha.34.1"'
+          curl -fsS http://127.0.0.1:18788/api/v1/health | python -c 'import json,sys; d=json.load(sys.stdin); assert d["status"]=="ok" and d["database"]=="ready" and d["version"]=="2.0.0-alpha.34.2"'
           docker compose -p "$project" -f "$root/compose.yaml" exec -T yabooks python -c 'import os; from pathlib import Path; assert (os.getuid(),os.getgid())==(568,3000); assert all(os.access(p,os.W_OK|os.X_OK) for p in ("/data","/storage","/bookorbit-drop")); assert Path("/data/yabooks.sqlite3").is_file()'
       - name: Export tested image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
         run: |
-          docker tag yabooks-ci ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.34.1
-          docker save ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.34.1 | gzip -1 > yabooks-alpha34-1-amd64.tar.gz
+          docker tag yabooks-ci ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.34.2
+          docker save ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.34.2 | gzip -1 > yabooks-alpha34-2-amd64.tar.gz
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
         with:
-          name: yabooks-alpha34-1-amd64
-          path: yabooks-alpha34-1-amd64.tar.gz
+          name: yabooks-alpha34-2-amd64
+          path: yabooks-alpha34-2-amd64.tar.gz
           retention-days: 14
       - name: Publish tested image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
@@ -93,5 +94,5 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.34.1
+          docker push ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.34.2
           docker logout ghcr.io

@@ -1,1 +1,1 @@
-"""YaBooks server foundation."""
+"""BookFetch server application."""
