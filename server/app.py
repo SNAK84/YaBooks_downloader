@@ -20,7 +20,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.30.8"
+VERSION = "2.0.0-alpha.30.9"
 SCHEMA_VERSION = 14
 LOG = logging.getLogger(__name__)
 
@@ -188,7 +188,7 @@ body:has(.workspace)>small{font-size:12px}
 .workspace nav button{border:0;background:transparent;padding:12px 10px;display:flex;align-items:center;gap:10px}
 .workspace nav button span{width:20px;text-align:center;font-size:1.15em}
 .workspace .navlabel{padding:10px 10px 4px;font-size:11px;letter-spacing:.08em}
-.workspace .accountmenu{font-size:.9rem}
+
 .workspace summary{cursor:pointer}
 .workspace .sourcehead,.workspace .inputrow,.workspace .submitrow,.workspace .jobtools,.workspace .filterrow,.workspace .jobactions,.workspace .pager{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .workspace .sourcehead,.workspace .jobtools,.workspace .submitrow{justify-content:space-between}
@@ -279,7 +279,7 @@ body:has(.workspace)>small{font-size:12px}
 .login-password{display:flex;gap:8px;align-items:center}.login-password input{flex:1;min-width:0;font-size:16px}.login-password button{margin:0;min-height:44px;flex:none}
 """ + UI_CSS + """</style>
 <script>""" + UI_JS + """</script>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.30.8 · UI-006</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.30.9 · UI-006</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:

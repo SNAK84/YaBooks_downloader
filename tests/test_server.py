@@ -2365,19 +2365,29 @@ class ServerTests(unittest.TestCase):
                 with patch.object(yandex_search,"search",return_value=result):
                     self.assertEqual(client.post(url,json={}).json(),result)
 
-    def test_account_menu_icon_and_disclosure_layout(self):
-        from server.layout import workspace_start, UI_CSS
+    def test_theme_selector_and_sidebar_account(self):
+        from server.layout import workspace_start, UI_CSS, UI_JS
+        from server.dashboard import DASHBOARD
         for active in (None,"users"):
             html=workspace_start(active)
-            self.assertIn('class="accountavatar"',html)
-            self.assertIn('class="accountchevron"',html)
-            self.assertIn('id="accountname"',html)
-            self.assertIn('id="logout"',html)
-            self.assertIn('href="/api/v1/health"',html)
-            self.assertIn('title="Меню аккаунта"',html)
-        self.assertIn(".workspace .accountmenu[open] .accountchevron{transform:rotate(180deg)}",UI_CSS)
-        self.assertIn(".workspace .accountpopup #logout{color:var(--app-danger)",UI_CSS)
-        self.assertIn(".workspace .accountmenu>summary,.workspace .accountpopup a,.workspace .accountpopup button{min-height:44px}",UI_CSS)
+            header=html.split("</header>",1)[0]
+            nav=html.split("<nav ",1)[1].split("</nav>",1)[0]
+            self.assertIn('class="thememenu"',header)
+            for theme in ("system","light","dark"):
+                self.assertIn('data-theme-choice="'+theme+'"',header)
+            self.assertNotIn('id="accountname"',header)
+            self.assertNotIn('id="logout"',header)
+            self.assertIn('class="navaccount"',nav)
+            self.assertIn('id="accountname"',nav)
+            self.assertIn('id="logout"',nav)
+        self.assertIn(':root[data-theme="light"]{color-scheme:light}',UI_CSS)
+        self.assertIn(':root[data-theme="dark"]{color-scheme:dark}',UI_CSS)
+        self.assertIn("localStorage.getItem(themeKey)",UI_JS)
+        self.assertIn("localStorage.setItem(themeKey,value)",UI_JS)
+        self.assertIn("document.documentElement.dataset.theme=value",UI_JS)
+        self.assertIn('data-settings-group="system"',DASHBOARD)
+        self.assertIn('href="/api/v1/health"',DASHBOARD)
+        self.assertIn("system-health-check",DASHBOARD)
 
     def test_shared_theme_readability_and_touch_targets(self):
         from server.layout import UI_CSS
@@ -2451,11 +2461,11 @@ class ServerTests(unittest.TestCase):
         self.assertIn("if(name===\'history\')name=\'downloads\'",DASHBOARD)
         self.assertIn('id="settings-tabs"',DASHBOARD)
         self.assertIn("panel.hidden=!active",DASHBOARD)
-        for group in ("yandex","profiles","storage","export","limits","opds","integration"):
+        for group in ("yandex","profiles","storage","export","limits","opds","integration","system"):
             self.assertIn('data-settings-group="'+group+'"',DASHBOARD)
         self.assertIn("goTab('direct')",DASHBOARD)
         for html in (DASHBOARD,USERS_ADMIN):
-            self.assertIn('class="accountpopup"',html)
+            self.assertIn('class="navaccount"',html)
             self.assertIn('id="logout"',html)
             self.assertIn("YaUI.ask(",html)
             self.assertNotRegex(html,r"(?<![A-Za-z])(?:alert|confirm|prompt)\(")
