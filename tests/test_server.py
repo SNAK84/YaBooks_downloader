@@ -820,15 +820,18 @@ class ServerTests(unittest.TestCase):
             root=Path(tmp)
             mounted=root/"mounted"
             mounted.mkdir()
-            with patch.object(storage,"ROOT",mounted), TestClient(create_app(root)) as client:
+            drop=root/"drop"
+            drop.mkdir()
+            with patch.object(storage,"ROOT",mounted), patch.object(storage,"EXPORT_ROOT",drop), TestClient(create_app(root)) as client:
                 db=root/"yabooks.sqlite3"
                 set_password(db,PASSWORD)
                 client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
                 settings="/api/v1/settings/storage"
                 self.assertEqual(client.get(settings).json()["settings"]["export_audio"],"")
-                self.assertEqual(client.post(settings,json={"export_audio":"/storage/library","export":"/storage/library"}).status_code,422)
-                self.assertEqual(client.post(settings,json={"export_audio":"/bookorbit-drop"}).status_code,422)
-                self.assertEqual(client.post(settings,json={"export_audio":"/storage/library"}).status_code,200)
+                self.assertEqual(client.post(settings,json={"export_audio":"/storage/library","export":"/storage/library"}).status_code,200)
+                self.assertEqual(client.post(settings,json={"export_audio":"/bookorbit-drop/Audio","export":"/bookorbit-drop"}).status_code,200)
+                self.assertTrue((drop/"Audio").is_dir())
+                self.assertEqual(client.post(settings,json={"export_audio":"/bookorbit-drop/Audio","export":"/bookorbit-drop"}).status_code,200)
                 self.assertTrue(client.get("/api/v1/settings/integration").json()["audio_export_enabled"])
                 self.assertEqual(client.get(settings+"/browse",params={"path":"/","role":"export_audio"}).json()["items"][0]["path"],"/storage")
                 def completed(fmt,title,entries=None):
@@ -850,7 +853,7 @@ class ServerTests(unittest.TestCase):
                     result=client.post(url,json={})
                     self.assertEqual(result.status_code,200,result.text)
                     self.assertEqual(result.json()["filename"],"Автор/Серия/01. Книга "+fmt)
-                    folder=mounted/"library"/result.json()["filename"]
+                    folder=drop/"Audio"/result.json()["filename"]
                     self.assertEqual((folder/("01."+fmt)).read_bytes(),b"completed M4B fixture" if fmt=="m4b" else b"first")
                     if entries:
                         self.assertEqual((folder/("02."+fmt)).read_bytes(),b"second")
@@ -860,10 +863,10 @@ class ServerTests(unittest.TestCase):
                     self.assertTrue(client.post(url,json={}).json()["already_exported"])
                 bad,src=completed("mp3","Bad",[("../escape.mp3",b"bad"),("01.mp3",b"ok")])
                 self.assertEqual(client.post("/api/v1/exports/"+bad["id"],json={}).status_code,409)
-                self.assertFalse((mounted/"library"/"Автор"/"Серия"/"01. Bad").exists())
-                self.assertFalse(list(mounted.rglob(".yabooks-*")))
+                self.assertFalse((drop/"Audio"/"Автор"/"Серия"/"01. Bad").exists())
+                self.assertFalse(list(drop.rglob(".yabooks-*")))
                 conflict,src=completed("mp3","Conflict",[("01.mp3",b"new")])
-                existing=mounted/"library"/"Автор"/"Серия"/"01. Conflict"
+                existing=drop/"Audio"/"Автор"/"Серия"/"01. Conflict"
                 existing.mkdir()
                 self.assertEqual(client.post("/api/v1/exports/"+conflict["id"],json={}).status_code,409)
                 self.assertEqual(list(existing.iterdir()),[])
@@ -2072,7 +2075,7 @@ class ServerTests(unittest.TestCase):
                 nested=client.get(url+"/browse",params={"path":"/storage/Audio","role":"audio"}).json()
                 self.assertEqual(nested["parent"],"/storage")
                 self.assertEqual(nested["items"][0]["name"],"Series")
-                for path in ("/etc","/data","/storage/../data","/storage/outside","/storage/.hidden","/bookorbit-drop"):
+                for path in ("/etc","/data","/storage/../data","/storage/outside","/storage/.hidden"):
                     self.assertEqual(client.get(url+"/browse",params={"path":path,"role":"audio"}).status_code,409)
                 request={"path":"/storage/Audio","name":"Новая папка","role":"audio"}
                 self.assertEqual(client.post(url+"/folder",json=request,headers={"sec-fetch-site":"cross-site"}).status_code,403)
@@ -2083,6 +2086,40 @@ class ServerTests(unittest.TestCase):
                 self.assertTrue((mounted/"Audio"/"Новая папка").is_dir())
                 self.assertEqual(client.post(url+"/folder",json=request).status_code,409)
                 self.assertEqual(client.get(url).json()["settings"]["audio"],"/data/results")
+
+    def test_storage_universal_mounted_roots(self):
+        from server import storage
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            mounted=root/"mounted"
+            drop=root/"drop"
+            external=root/"extra"
+            for p in (mounted,drop,external):
+                p.mkdir()
+            roots={"/storage":mounted,"/bookorbit-drop":drop,"/library":external}
+            with patch.object(storage,"mounted_roots",return_value=roots), TestClient(create_app(root)) as client:
+                url="/api/v1/settings/storage"
+                set_password(root/"yabooks.sqlite3",PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                for role in storage.FIELDS:
+                    listing=client.get(url+"/browse",params={"path":"/","role":role}).json()
+                    self.assertEqual(set(i["path"] for i in listing["items"]),{"/storage","/bookorbit-drop","/data/results","/data/work","/library"})
+                    created=client.post(url+"/folder",json={"path":"/bookorbit-drop","name":role,"role":role})
+                    self.assertEqual(created.status_code,200,created.text)
+                    self.assertEqual(created.json()["parent"],"/bookorbit-drop")
+                    self.assertEqual(client.get(url+"/browse",params={"path":"/library","role":role}).status_code,200)
+                    self.assertEqual(client.get(url+"/browse",params={"path":"/data","role":role}).status_code,409)
+                settings={role:"/bookorbit-drop/"+role for role in storage.FIELDS}
+                self.assertEqual(client.post(url,json=settings).status_code,200)
+                self.assertEqual(client.get(url).json()["settings"],settings)
+                self.assertIn("/bookorbit-drop/export_audio",client.get(url).json()["choices"])
+                self.assertEqual(client.post(url,json={**settings,"export_audio":"/library/new/audio"}).status_code,200)
+                self.assertTrue((external/"new"/"audio").is_dir())
+                self.assertEqual(client.post(url,json={**settings,"export_audio":"/bookorbit-drop/work/unsafe"}).status_code,422)
+                self.assertEqual(client.post(url,json={**settings,"audio":"/etc"}).status_code,422)
+                (drop/"symlink").symlink_to(root,target_is_directory=True)
+                self.assertEqual(client.post(url,json={**settings,"audio":"/bookorbit-drop/symlink"}).status_code,409)
 
     def test_storage_folder_dialog_markup(self):
         from server.dashboard import DASHBOARD

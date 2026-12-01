@@ -1,6 +1,6 @@
 # BOOKORBIT-002 — 2.0.0-alpha.28
 
-Manual local export of completed, authorized audiobooks. EPUB staging and the machine API remain unchanged. Set the separate audio export directory in Settings → Storage; empty disables it. The directory must be mounted under /storage, writable by UID/GID 568, separate from working files, results and EPUB staging. Example additional Compose mount (replace host path with your actual audio library):
+Manual local export of completed, authorized audiobooks. EPUB staging and the machine API remain unchanged. Set the separate audio export directory in Settings → Storage; empty disables it. As of alpha.28.1 all storage roles use the same mounted roots, including /bookorbit-drop and subdirectories. The directory must be writable by UID/GID 568 and separate from working files and results. EPUB and audiobook export roots may coincide or be nested. Additional directory mounts outside protected system/service roots are discovered from Linux mountinfo. Example additional Compose mount (replace host path with your actual audio library):
 
     - "/actual/host/audiobooks:/storage/bookorbit-audio"
 

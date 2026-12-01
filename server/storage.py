@@ -1,6 +1,7 @@
 """Selectable directories under explicitly mounted container roots."""
 import errno
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -13,6 +14,49 @@ EXPORT_ROOT=Path("/bookorbit-drop")
 RESULT_FIELDS=("work","books","audio","comics")
 EXPORT_FIELDS=("export","export_audio")
 FIELDS=RESULT_FIELDS+EXPORT_FIELDS
+DATA_ROOTS=("/data/results","/data/work")
+PROTECTED_TOP={"app","data","dev","proc","sys","etc","run","tmp","usr","bin","sbin",
+               "lib","lib64","lib32","libx32","root","home","boot","var"}
+
+
+def valid_path(value):
+    return (isinstance(value,str) and 1<=len(value)<=512 and value.startswith("/")
+            and value==str(PurePosixPath(value)) and not value.startswith("//")
+            and "\\" not in value and not any(ord(ch)<32 or ord(ch)==127 for ch in value)
+            and not any(part.startswith(".") for part in PurePosixPath(value).parts[1:]))
+
+
+def within(value,root):
+    return value==root or value.startswith(root+"/")
+
+
+def mounted_roots():
+    """Discover explicit Linux directory mounts outside service/system paths."""
+    result={"/storage":ROOT,"/bookorbit-drop":EXPORT_ROOT}
+    try:
+        lines=Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return result
+    for line in lines:
+        fields=line.split()
+        if len(fields)<7:
+            continue
+        target=re.sub(r"\\([0-7]{3})",lambda m:chr(int(m[1],8)),fields[4])
+        if not valid_path(target) or target=="/":
+            continue
+        if PurePosixPath(target).parts[1] in PROTECTED_TOP:
+            continue
+        if any(within(target,root) for root in ("/storage","/bookorbit-drop")):
+            continue
+        path=Path(target)
+        if path.is_dir() and not any(p.is_symlink() for p in (path,*path.parents)):
+            result[target]=path
+    return result
+
+
+def allowed_path(value):
+    return valid_path(value) and any(within(value,root) for root in (*DATA_ROOTS,*mounted_roots()))
+
 
 
 class StorageError(Exception):
@@ -33,24 +77,18 @@ class StorageSettings(BaseModel):
             value=getattr(self,key)
             if key in EXPORT_FIELDS and not value:
                 continue
-            if (not value.startswith("/") or value!=str(PurePosixPath(value))
-                    or ".." in PurePosixPath(value).parts or "\\" in value
-                    or any(ord(ch)<32 or ord(ch)==127 for ch in value)):
-                raise ValueError("Invalid directory")
-            if value not in ("/data/results","/data/work","/bookorbit-drop","/storage") and not value.startswith("/storage/"):
-                raise ValueError("Directory outside permitted roots")
-            if (key!="export" and value=="/bookorbit-drop") or (key in EXPORT_FIELDS and value in ("/data/results","/data/work")):
-                raise ValueError("Invalid directory purpose")
+            if not allowed_path(value):
+                raise ValueError("Directory outside permitted storage roots")
         for role in EXPORT_FIELDS:
             if not getattr(self,role):
                 continue
             dest=PurePosixPath(getattr(self,role))
-            for key in FIELDS:
-                if key==role or not getattr(self,key):
+            for key in RESULT_FIELDS:
+                if not getattr(self,key):
                     continue
                 other=PurePosixPath(getattr(self,key))
                 if dest==other or dest in other.parents or other in dest.parents:
-                    raise ValueError("Export must be separate from downloads, results and other exports")
+                    raise ValueError("Export must be separate from downloads and results")
         return self
 
     def result_for(self,fmt):
@@ -73,17 +111,20 @@ def load(db_path):
 
 def directory(db_path,value,*,create=False,required=False):
     """Map a container path to the configured mount; reject symlink components."""
-    if value in ("","/data/results","/data/work"):
-        root=Path(db_path).parent
-        parts=("work",) if value=="/data/work" else ("results",)
-    elif value=="/bookorbit-drop":
-        root=EXPORT_ROOT
-        parts=()
-    elif value=="/storage" or value.startswith("/storage/"):
-        root=ROOT
-        parts=PurePosixPath(value).relative_to("/storage").parts
-    else:
+    value=value or "/data/results"
+    if not valid_path(value):
         raise StorageError("storage_invalid_path")
+    if any(within(value,key) for key in DATA_ROOTS):
+        root=Path(db_path).parent
+        parts=PurePosixPath(value).relative_to("/data").parts
+    else:
+        roots=mounted_roots()
+        matching=[key for key in roots if within(value,key)]
+        if not matching:
+            raise StorageError("storage_invalid_path")
+        key=max(matching,key=len)
+        root=roots[key]
+        parts=PurePosixPath(value).relative_to(key).parts
     if any(part in ("..",".","") for part in parts) or root.is_symlink() or not root.is_dir():
         raise StorageError("storage_unavailable")
     current=root
@@ -113,46 +154,41 @@ def save(db_path,settings):
     return settings
 
 
+def root_paths():
+    return ["/storage","/bookorbit-drop",*DATA_ROOTS,
+            *sorted(key for key in mounted_roots() if key not in ("/storage","/bookorbit-drop"))]
+
+
 def choices(db_path):
-    result=["/data/results","/data/work"]
-    if EXPORT_ROOT.is_dir() and not EXPORT_ROOT.is_symlink():
-        result.append("/bookorbit-drop")
-    if ROOT.is_dir() and not ROOT.is_symlink():
-        result.append("/storage")
-        todo=[(ROOT,0)]
-        while todo and len(result)<200:
-            parent,depth=todo.pop(0)
-            try:
-                with os.scandir(parent) as entries:
-                    for entry in entries:
-                        if len(result)>=200:
-                            break
-                        if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
-                            continue
-                        child=Path(entry.path)
-                        result.append("/storage/"+child.relative_to(ROOT).as_posix())
-                        if depth<2:
-                            todo.append((child,depth+1))
-            except OSError:
-                continue
+    result=[]
+    todo=[(key,0) for key in root_paths()]
+    while todo and len(result)<200:
+        value,depth=todo.pop(0)
+        item=folder_item(db_path,value)
+        if not item["exists"] and value not in DATA_ROOTS:
+            continue
+        result.append(value)
+        if not item["expandable"] or depth>=3:
+            continue
+        try:
+            with os.scandir(directory(db_path,value)) as entries:
+                for n,entry in enumerate(entries):
+                    if n>=10000 or len(todo)>=200:
+                        break
+                    child=value+"/"+entry.name
+                    if valid_path(child) and entry.is_dir(follow_symlinks=False):
+                        todo.append((child,depth+1))
+        except (OSError,StorageError):
+            continue
     return sorted(result)
 
 
 def browser_path(value, role):
-    if role not in FIELDS or not isinstance(value,str) or not 1<=len(value)<=512:
-        raise StorageError("storage_invalid_path")
-    if (not value.startswith("/") or value!=str(PurePosixPath(value)) or
-            ".." in PurePosixPath(value).parts or "\\" in value or
-            any(ord(ch)<32 or ord(ch)==127 for ch in value)):
+    if role not in FIELDS or not valid_path(value):
         raise StorageError("storage_invalid_path")
     if value=="/":
         return value
-    allowed=value=="/storage" or value.startswith("/storage/")
-    if role=="export":
-        allowed=allowed or value=="/bookorbit-drop"
-    elif role in RESULT_FIELDS:
-        allowed=allowed or value in ("/data/results","/data/work")
-    if not allowed or any(part.startswith(".") for part in PurePosixPath(value).parts[1:]):
+    if not allowed_path(value):
         raise StorageError("storage_invalid_path")
     return value
 
@@ -162,9 +198,9 @@ def folder_item(db_path,value):
         p=directory(db_path,value)
         exists=p.is_dir()
         writable=os.access(p,os.W_OK|os.X_OK) if exists else (
-            value in ("/data/results","/data/work") and not p.exists() and os.access(p.parent,os.W_OK|os.X_OK))
+            value in DATA_ROOTS and not p.exists() and os.access(p.parent,os.W_OK|os.X_OK))
         return {"path":value,"name":value.rsplit("/",1)[-1],
-                "exists":exists,"writable":bool(writable),"expandable":exists and (value=="/storage" or value.startswith("/storage/"))}
+                "exists":exists,"writable":bool(writable),"expandable":exists}
     except (StorageError,OSError):
         return {"path":value,"name":value.rsplit("/",1)[-1],"exists":False,"writable":False,"expandable":False}
 
@@ -172,12 +208,12 @@ def folder_item(db_path,value):
 def browse(db_path,value,role):
     value=browser_path(value,role)
     if value=="/":
-        roots=["/storage"]+(["/bookorbit-drop"] if role=="export" else ["/data/results","/data/work"] if role in RESULT_FIELDS else [])
+        roots=root_paths()
         items=[folder_item(db_path,p) for p in roots]
         items=[i for i in items if i["exists"] or i["path"].startswith("/data/")]
         return {"path":"/","parent":None,"items":items,"writable":False,"can_create":False,"truncated":False}
     current=folder_item(db_path,value)
-    if not current["exists"] and not (value in ("/data/results","/data/work") and current["writable"]):
+    if not current["exists"] and not (value in DATA_ROOTS and current["writable"]):
         raise StorageError("storage_unavailable")
     items=[]
     truncated=False
@@ -199,7 +235,7 @@ def browse(db_path,value,role):
                     items.append(folder_item(db_path,child))
         except OSError:
             raise StorageError("storage_unavailable") from None
-    parent=str(PurePosixPath(value).parent) if value.startswith("/storage/") else "/"
+    parent="/" if value in root_paths() else str(PurePosixPath(value).parent)
     return {"path":value,"parent":parent,"items":sorted(items,key=lambda i:i["name"].casefold()),
             "writable":current["writable"],"can_create":current["writable"] and current["expandable"],"truncated":truncated}
 
@@ -213,7 +249,7 @@ class FolderCreate(BaseModel):
 def create_folder(db_path,request):
     parent=browser_path(request.path,request.role)
     name=request.name
-    if parent!="/storage" and not parent.startswith("/storage/"):
+    if parent=="/":
         raise StorageError("storage_invalid_path")
     if (name!=name.strip() or name.startswith(".") or "/" in name or "\\" in name
             or any(ord(ch)<32 or ord(ch)==127 for ch in name) or len(name.encode("utf-8"))>255):
