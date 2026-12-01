@@ -7,13 +7,15 @@ main() {
     for cmd in git docker python3 flock; do
         command -v "$cmd" >/dev/null || { echo "Required: $cmd" >&2; return 1; }
     done
-    local lock config data image container old_data repo current old backup
+    local lock config data image container old_data repo current old old_id new_id backup state pending was_running
     lock=$(git rev-parse --git-path yabooks-update.lock)
     exec 9>"$lock"
     flock -n 9 || { echo "Another YaBooks update is running." >&2; return 1; }
 
     echo "== Fetch update =="
     git pull --ff-only
+    # This script is parsed before git pull. For the first DEPLOY-001 upgrade,
+    # use git pull --ff-only && bash update.sh (see README).
     config=$(docker compose config --format json | python3 -c '
 import json,sys
 s=json.load(sys.stdin)["services"]["yabooks"]
@@ -37,50 +39,44 @@ print("\n".join(values))
     old_data=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$container")
     [[ "$old_data" == "$data" ]] || { echo "The existing and configured /data paths differ. Refusing to update." >&2; return 1; }
     old=$(docker inspect --format '{{.Config.Image}}' "$container")
+    old_id=$(docker inspect --format '{{.Image}}' "$container")
+    was_running=$(docker inspect --format '{{.State.Running}}' "$container")
+    [[ "$old" == "$repo:"* ]] || { echo "Unexpected previous image: $old" >&2; return 1; }
+    pending=$(python3 scripts/update_state.py inspect "$data")
 
     echo "== Pull image before stopping the service =="
     docker compose pull yabooks
-    echo "== Stop service and back up SQLite =="
+    new_id=$(docker image inspect --format '{{.Id}}' "$image")
+    echo "== Stop service and preserve recovery point =="
     docker compose stop yabooks
-    # SQLite backup includes committed WAL data, even if a checkpoint was incomplete.
-    # Until a successful health check, neither earlier backups nor images are removed.
-    if ! backup=$(python3 - "$data" <<'PY'
-import os,sqlite3,sys,tempfile
-from pathlib import Path
-from datetime import datetime
-root=Path(sys.argv[1])
-fd,tmp=tempfile.mkstemp(prefix=".yabooks-backup-",dir=root)
-os.close(fd)
-temp=Path(tmp)
-try:
-    with sqlite3.connect((root/"yabooks.sqlite3").as_uri()+"?mode=ro",uri=True) as src:
-        with sqlite3.connect(temp) as dst:
-            src.backup(dst)
-            if dst.execute("PRAGMA quick_check").fetchone()!=("ok",):
-                raise RuntimeError("Backup integrity check failed")
-    with temp.open("rb") as f:
-        os.fsync(f.fileno())
-    target=root/("yabooks.sqlite3.pre-"+datetime.now().strftime("%Y%m%d-%H%M%S-%f")+".bak")
-    os.chmod(temp,0o600)
-    os.replace(temp,target)
-    print(target)
-finally:
-    temp.unlink(missing_ok=True)
-PY
-    ); then
-        echo "Backup failed. Restarting the previous container without migration." >&2
-        docker start "$container" || true
+    # Keep the first pre-migration backup on a failed update and on retries.
+    # Do not restart a potentially migrated database using an older image.
+    if ! state=$(python3 scripts/update_state.py prepare "$data" "$old" "$old_id" "$image" "$new_id"); then
+        echo "Recovery point could not be prepared. No new container started." >&2
+        if [[ "$pending" != pending && "$was_running" == true ]]; then
+            docker start "$container" || true
+        fi
         return 1
     fi
+    local -a recovery
+    mapfile -t recovery <<< "$state"
+    [[ ${#recovery[@]} -eq 3 ]]
+    backup=${recovery[0]}
+    local previous_image previous_id
+    previous_image=${recovery[1]}
+    previous_id=${recovery[2]}
     echo "Backup: $backup"
+    echo "Recovery image: $previous_image ($previous_id)"
+    echo "Recovery journal: $data/.yabooks-update.json"
     echo "== Start new version =="
     if ! docker compose up -d --no-build --wait --wait-timeout 180 yabooks; then
-        echo "Startup failed. Backup and old images kept. No automatic rollback after possible schema migration." >&2
+        echo "Startup failed. Original backup and old images kept. No automatic rollback after possible schema migration." >&2
+        echo "Retry after fixing the startup issue; the original recovery point will be reused." >&2
         return 1
     fi
     current=$(docker inspect --format '{{.Config.Image}}' "$container")
     [[ "$current" == "$image" ]] || { echo "Unexpected running image. Cleanup skipped." >&2; return 1; }
-    [[ "$(docker inspect --format '{{.Image}}' "$container")" == "$(docker image inspect --format '{{.Id}}' "$image")" ]] || { echo "Image ID mismatch. Cleanup skipped." >&2; return 1; }
+    [[ "$(docker inspect --format '{{.Image}}' "$container")" == "$new_id" && "$(docker image inspect --format '{{.Id}}' "$image")" == "$new_id" ]] || { echo "Image ID mismatch. Cleanup skipped." >&2; return 1; }
     docker compose exec -T yabooks python -c '
 import json,sys,urllib.request
 with urllib.request.urlopen("http://127.0.0.1:8788/api/v1/health",timeout=5) as r:
@@ -89,12 +85,15 @@ if d.get("status")!="ok" or d.get("database")!="ready" or d.get("version")!=sys.
     sys.exit("Health/version verification failed")
 print("Healthy version:",d["version"])
 ' "${image##*:}"
+    python3 scripts/update_state.py complete "$data" "$new_id" >/dev/null
     echo "== Clean previous YaBooks backups and unused version tags =="
     find "$data" -maxdepth 1 -type f -name 'yabooks.sqlite3.pre-*.bak' ! -path "$backup" -print -delete
     local images candidate users
     images=$(docker image ls "$repo" --format '{{.Repository}}:{{.Tag}}')
     while IFS= read -r candidate; do
-        [[ "$candidate" == "$repo:"* && "$candidate" != "$current" && "$candidate" != "$repo:<none>" ]] || continue
+        [[ "$candidate" == "$repo:"* && "$candidate" != "$current" && "$candidate" != "$repo:<none>" && "$candidate" != "$previous_image" ]] || continue
+        # Retain exactly the preceding recovery version, even if its tag was moved.
+        if [[ "$(docker image inspect --format '{{.Id}}' "$candidate")" == "$previous_id" ]]; then continue; fi
         users=$(docker ps -aq --filter "ancestor=$candidate")
         if [[ -z "$users" ]]; then
             docker image rm "$candidate" || echo "Image retained: $candidate" >&2
@@ -102,6 +101,7 @@ print("Healthy version:",d["version"])
     done <<< "$images"
     docker compose ps
     echo "Update complete. Latest database backup: $backup"
-    echo "Previous image tag: $old (may need to be pulled again for rollback)."
+    echo "Recovery image retained: $previous_image ($previous_id)."
+    echo "Recovery instructions: docs/DEPLOY-001.md"
 }
 main "$@"
