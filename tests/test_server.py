@@ -2365,6 +2365,20 @@ class ServerTests(unittest.TestCase):
                 with patch.object(yandex_search,"search",return_value=result):
                     self.assertEqual(client.post(url,json={}).json(),result)
 
+    def test_account_menu_icon_and_disclosure_layout(self):
+        from server.layout import workspace_start, UI_CSS
+        for active in (None,"users"):
+            html=workspace_start(active)
+            self.assertIn('class="accountavatar"',html)
+            self.assertIn('class="accountchevron"',html)
+            self.assertIn('id="accountname"',html)
+            self.assertIn('id="logout"',html)
+            self.assertIn('href="/api/v1/health"',html)
+            self.assertIn('title="Меню аккаунта"',html)
+        self.assertIn(".workspace .accountmenu[open] .accountchevron{transform:rotate(180deg)}",UI_CSS)
+        self.assertIn(".workspace .accountpopup #logout{color:var(--app-danger)",UI_CSS)
+        self.assertIn(".workspace .accountmenu>summary,.workspace .accountpopup a,.workspace .accountpopup button{min-height:44px}",UI_CSS)
+
     def test_shared_theme_readability_and_touch_targets(self):
         from server.layout import UI_CSS
         for token in ("--app-field:light-dark(", "--app-raised:light-dark(",

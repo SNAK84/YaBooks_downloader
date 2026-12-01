@@ -13,7 +13,7 @@ def workspace_start(active=None):
     standalone=active=="users"
     title="Пользователи" if standalone else "Добавить книги"
     description="Управление локальными аккаунтами и сеансами." if standalone else "Выберите произведение и формат."
-    parts=[f'<div class="workspace"><header class="appheader"><a class="brand" href="/"><span aria-hidden="true">▤</span> YaBooks <small>Downloader</small></a><details class="accountmenu"><summary><span aria-hidden="true">♙</span><span id="accountname">Аккаунт</span><span aria-hidden="true">⌄</span></summary><div class="accountpopup"><a href="/api/v1/health">Состояние API</a><button id="logout" type="button">Выйти</button></div></details></header>',
+    parts=[f'<div class="workspace"><header class="appheader"><a class="brand" href="/"><span aria-hidden="true">▤</span> YaBooks <small>Downloader</small></a><details class="accountmenu"><summary title="Меню аккаунта"><span class="accountavatar"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a7 7 0 0 1 14 0v1"/></svg></span><span id="accountname">Аккаунт</span><svg class="accountchevron" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><div class="accountpopup"><a href="/api/v1/health"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>Состояние API</span></a><button id="logout" type="button"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17l5-5-5-5M15 12H3M14 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5"/></svg><span>Выйти</span></button></div></details></header>',
            '<div class="layout"><nav aria-label="Разделы"><small class="navlabel">БИБЛИОТЕКА</small>']
     for key, icon, label in NAV_ITEMS:
         if key=="users":
@@ -237,6 +237,47 @@ body:not(:has(.workspace)) button{background:var(--app-raised);color:var(--app-t
 @media(max-width:480px){
  .workspace .yandex-search-card{grid-template-columns:56px minmax(0,1fr)}
  .workspace .yandex-search-cover{width:56px;height:84px}
+}
+/* Account disclosure: explicit icon geometry, aligned label and caret. */
+.workspace .accountmenu{flex:0 1 auto;min-width:0;max-width:min(48%,280px)}
+.workspace .accountmenu>summary{
+ display:flex;align-items:center;gap:10px;list-style:none;min-height:44px;
+ padding:5px 10px 5px 6px;border:1px solid var(--app-control-line);
+ border-radius:11px;background:var(--app-raised);color:var(--app-text);
+ font-size:.9375rem;font-weight:600;line-height:1.3;cursor:pointer
+}
+.workspace .accountmenu>summary::marker{content:""}
+.workspace .accountmenu>summary:hover,.workspace .accountmenu[open]>summary{
+ border-color:var(--app-accent);background:var(--app-panel)
+}
+.workspace .accountavatar{
+ flex:0 0 30px;width:30px;height:30px;display:grid;place-items:center;
+ border-radius:8px;color:var(--app-onaccent);background:var(--app-accent)
+}
+.workspace .accountavatar svg{width:19px;height:19px;display:block}
+.workspace #accountname{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.workspace .accountchevron{display:block;width:17px;height:17px;flex:0 0 17px;color:var(--app-muted);transition:transform .15s ease}
+.workspace .accountmenu[open] .accountchevron{transform:rotate(180deg)}
+.workspace .accountpopup{
+ width:210px;min-width:0;max-width:calc(100vw - 24px);box-sizing:border-box;
+ padding:5px;gap:2px;top:calc(100% + 8px);border-color:var(--app-control-line);
+ box-shadow:0 12px 30px #0004
+}
+.workspace .accountpopup a,.workspace .accountpopup button{
+ display:flex;align-items:center;gap:10px;width:100%;min-height:42px;padding:8px 10px;
+ line-height:1.35;font-size:.9375rem;text-align:left;border:0;border-radius:7px;
+ color:var(--app-text);background:transparent
+}
+.workspace .accountpopup svg{display:block;width:19px;height:19px;flex:0 0 19px}
+.workspace .accountpopup #logout{color:var(--app-danger);border-top:1px solid var(--app-line);border-radius:0 0 7px 7px}
+.workspace .accountpopup a:hover,.workspace .accountpopup #logout:hover{background:var(--app-raised)}
+@media(max-width:740px),(pointer:coarse){
+ .workspace .accountmenu>summary,.workspace .accountpopup a,.workspace .accountpopup button{min-height:44px}
+}
+@media(max-width:360px){
+ .workspace .accountmenu>summary{gap:6px;padding-right:7px}
+ .workspace .accountavatar{width:28px;height:28px;flex-basis:28px}
+ .workspace .accountchevron{width:15px;height:15px;flex-basis:15px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
 """
