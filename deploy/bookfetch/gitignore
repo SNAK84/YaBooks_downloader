@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+*.sqlite3
+*.sqlite3-*
+*.bak
+*.tar.gz
+data/
+storage/
+export/
+secrets/
+token.txt
+.yabooks-update.json
+.yabooks-instance.lock

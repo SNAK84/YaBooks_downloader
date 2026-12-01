@@ -19,3 +19,5 @@ Preserve attribution to Rennats, kettle017 and stepan163s, and keep the MIT noti
 ## Migration acceptance
 
 After clearance and a new destination build: verify license notices, test image provenance and container health, preserve the old stopped deployment and exact mount sources/destinations, backup all persistent state, and only then migrate to TrueNAS Apps. Maintain 568:3000 and port 8788; retain internal SQLite, API, cookie and token paths. Do not start simultaneous instances. Review dependency vulnerabilities and complete live NAS acceptance before RC.
+
+Follow-up: [BRAND-003](BRAND-003.md) prepares and validates a local candidate; no new repository has been populated.
