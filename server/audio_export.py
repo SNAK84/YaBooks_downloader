@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 
 from fastapi import HTTPException
-from server import metadata, storage
+from server import export_naming, metadata, storage
 
 FORMATS = ("m4a", "mp3", "m4b")
 
@@ -130,7 +130,7 @@ def publish_noreplace(stage, final):
         raise OSError(err, os.strerror(err))
 
 
-def export(path, job, dest, layout="author_series_book"):
+def export(path, job, dest, layout="author_series_book", template=""):
     if job["status"] != "completed" or job["format"] not in FORMATS:
         raise HTTPException(409, "Completed audiobook required")
     if dest is None:
@@ -145,7 +145,7 @@ def export(path, job, dest, layout="author_series_book"):
             if row:
                 return {"exported": True, "filename": row[0], "exported_at": row[1], "already_exported": True}
         source = storage.result_file(path, job)
-        parts = relative_parts(job, layout)
+        parts = export_naming.render(template,job,"audio") if template else relative_parts(job, layout)
         parent = parent_directory(dest, parts[:-1])
         final = parent/parts[-1]
         if final.exists() or final.is_symlink():

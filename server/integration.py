@@ -10,7 +10,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 from fastapi import HTTPException
-from server import audio_export, metadata, queue, storage
+from server import audio_export, export_naming, metadata, queue, storage
 
 
 def migrate(db):
@@ -80,8 +80,8 @@ def export_local(path, job_id):
     job=queue.get(path,job_id)
     settings=storage.load(path)
     if job["format"] in audio_export.FORMATS:
-        return audio_export.export(path,job,audio_export_dir(path),settings.export_audio_layout)
-    return export(path,job_id,export_dir(path),layout=settings.export_layout)
+        return audio_export.export(path,job,audio_export_dir(path),settings.export_audio_layout,settings.export_audio_template)
+    return export(path,job_id,export_dir(path),layout=settings.export_layout,template=settings.export_template)
 
 
 def export_status(path, job_id):
@@ -90,7 +90,7 @@ def export_status(path, job_id):
     return {"exported":bool(row),"filename":row[0] if row else None,"exported_at":row[1] if row else None}
 
 
-def export(path, job_id, dest, layout="flat", *, legacy_name=False):
+def export(path, job_id, dest, layout="flat", *, legacy_name=False, template=""):
     if dest is None:
         raise HTTPException(409,"Export disabled")
     job=queue.get(path,job_id)
@@ -106,7 +106,9 @@ def export(path, job_id, dest, layout="flat", *, legacy_name=False):
             if row:
                 return {"exported":True,"filename":row[0],"exported_at":row[1],"already_exported":True}
         source=storage.result_file(path,job)
-        if layout=="flat":
+        if template and not legacy_name:
+            parts=export_naming.render(template,job,"epub")
+        elif layout=="flat":
             name=metadata.attachment_name(job)
             filename=name[:-5]+" ["+job["id"]+"].epub" if legacy_name else name
             parts=(filename,)

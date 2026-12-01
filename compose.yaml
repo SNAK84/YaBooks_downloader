@@ -1,6 +1,6 @@
 services:
   yabooks:
-    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.28.2
+    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.28.3
     build:
       context: .
     container_name: yabooks-downloader

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from server import auth, queue, engine, opds, metadata, covers, profiles, integration, yandex, yandex_oauth, audio_limits, storage
+from server import auth, queue, engine, opds, metadata, covers, profiles, integration, yandex, yandex_oauth, audio_limits, storage, export_naming
 from server.dashboard import DASHBOARD
 from server.user_ui import USERS_ADMIN, ADMIN_SETUP
 from typing import Literal
@@ -18,7 +18,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.28.2"
+VERSION = "2.0.0-alpha.28.3"
 SCHEMA_VERSION = 14
 LOG = logging.getLogger(__name__)
 
@@ -276,7 +276,7 @@ body:has(.workspace)>small{font-size:12px}
 @media(max-width:420px){.workspace .userspage .useractions{grid-template-columns:1fr}.workspace .userspage .usercard{padding:10px}.workspace .userspage .userpasswordform{padding:10px}.workspace .toolbar h2{font-size:21px}}
 .login-password{display:flex;gap:8px;align-items:center}.login-password input{flex:1;min-width:0;font-size:16px}.login-password button{margin:0;min-height:44px;flex:none}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.28.2 · BOOKORBIT-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.28.3 · BOOKORBIT-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -760,6 +760,14 @@ history.replaceState(null,'',location.pathname);
         require(request)
         require_json(request)
         return storage.create_folder(db_path,body)
+
+    @app.get("/api/v1/settings/export/preview")
+    def export_preview(request: Request, kind: Literal["epub","audio"], template: str=Query(max_length=512)):
+        require(request)
+        try:
+            return export_naming.preview(template,kind)
+        except ValueError:
+            raise HTTPException(422,"Invalid export template") from None
 
     @app.get("/api/v1/settings/storage")
     def get_storage(request: Request):

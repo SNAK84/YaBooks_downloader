@@ -14,3 +14,7 @@ Hidden staging directory and Linux renameat2(RENAME_NOREPLACE) publish the compl
 ## alpha.28.2 — general-purpose manual export
 
 The UI uses generic export labels. EPUB is copied byte-for-byte into a temporary file and published via renameat2(RENAME_NOREPLACE), never hardlinked. Manual EPUB and audio layouts are independent settings (flat, author_book, author_series_book); flat audio keeps one folder per book. Structured EPUB uses the book folder and title filename. The external integration EPUB API retains the legacy flat UUID filename. The existing per-job export ledger is unchanged, so previously exported jobs are not copied again simply by changing settings. No source deletion or overwriting. Real NAS validation remains required.
+
+## alpha.28.3 — export templates
+
+Separate Export settings group. Manual export accepts bounded relative templates with author, series, number, title and book tokens. The final component contains title or book; EPUB adds .epub and audio uses the last component as book directory. Empty standalone token components are omitted; names sanitized. Server previews the same renderer with synthetic metadata, including missing series/author. Legacy layout applies when no custom template is stored. Machine EPUB API remains flat. No source deletion, overwrite or automatic repeat export.

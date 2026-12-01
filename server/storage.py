@@ -9,6 +9,7 @@ from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Literal
 from pydantic import BaseModel, Field, model_validator
+from server import export_naming
 
 ROOT=Path("/storage")
 EXPORT_ROOT=Path("/bookorbit-drop")
@@ -73,9 +74,14 @@ class StorageSettings(BaseModel):
     export_audio:str=Field(default="",max_length=512)
     export_layout:Literal["flat","author_book","author_series_book"]="flat"
     export_audio_layout:Literal["flat","author_book","author_series_book"]="author_series_book"
+    export_template:str=Field(default="",max_length=512)
+    export_audio_template:str=Field(default="",max_length=512)
 
     @model_validator(mode="after")
     def check_paths(self):
+        for template in (self.export_template,self.export_audio_template):
+            if template:
+                export_naming.validate(template)
         for key in FIELDS:
             value=getattr(self,key)
             if key in EXPORT_FIELDS and not value:

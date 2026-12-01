@@ -875,6 +875,46 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(client.post("/api/v1/integration/jobs/"+conflict["id"]+"/export",headers={"Authorization":"Bearer "+key},json={}).status_code,404)
                 self.assertEqual(client.post("/api/v1/exports/"+conflict["id"],json={}).status_code,401)
 
+    def test_export_templates_and_preview(self):
+        from server import export_naming, storage, queue
+        from unittest.mock import patch
+        sample={"authors":"Автор","series":"Серия","series_index":"3","title":"Книга"}
+        self.assertEqual(export_naming.render("{author}/{series}/{book}",sample,"epub"),("Автор","Серия","03. Книга.epub"))
+        self.assertEqual(export_naming.render("{series}/{book}",{**sample,"series":""},"audio"),("Книга",))
+        self.assertEqual(export_naming.render("{author} - {title}",{**sample,"authors":""},"epub"),("Книга.epub",))
+        for bad in ("/{title}","../{title}","{unknown}/{title}","{author}","{title}//{title}","{title}\\evil"):
+            with self.assertRaises(ValueError):
+                export_naming.validate(bad)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            drop=root/"drop"
+            drop.mkdir()
+            with patch.object(storage,"EXPORT_ROOT",drop), TestClient(create_app(root)) as client:
+                db=root/"yabooks.sqlite3"
+                endpoint="/api/v1/settings/export/preview"
+                self.assertEqual(client.get(endpoint,params={"kind":"epub","template":"{title}"}).status_code,401)
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                preview=client.get(endpoint,params={"kind":"epub","template":"{series}/{book}"})
+                self.assertEqual(preview.status_code,200)
+                self.assertEqual(preview.json()["without_series"],"Срыв.epub")
+                self.assertEqual(client.get(endpoint,params={"kind":"audio","template":"../{title}"}).status_code,422)
+                url="/api/v1/settings/storage"
+                settings={"export":"/bookorbit-drop","export_audio":"/bookorbit-drop",
+                          "export_template":"EPUB/{series}/{book}","export_audio_template":"Audio/{title}"}
+                self.assertEqual(client.post(url,json=settings).status_code,200)
+                self.assertEqual(client.get(url).json()["settings"]["export_template"],settings["export_template"])
+                self.assertEqual(client.post(url,json={**settings,"export_template":"../{title}"}).status_code,422)
+                job=queue.create(db,"https://example.org/book","Книга","epub")
+                queue.claim(db,("pending",))
+                src=root/"results"/(job["id"]+".epub")
+                src.write_bytes(b"fixture")
+                queue.finish(db,job["id"],"completed",src.stat().st_size,metadata={"book_title":"Книга","authors":"Автор","series":"Серия","series_index":"3"})
+                result=client.post("/api/v1/exports/"+job["id"],json={})
+                self.assertEqual(result.status_code,200,result.text)
+                self.assertEqual(result.json()["filename"],"EPUB/Серия/03. Книга.epub")
+                self.assertEqual((drop/result.json()["filename"]).read_bytes(),b"fixture")
+
     def test_configurable_export_layout_and_epub_copy_without_hardlink(self):
         import zipfile
         from unittest.mock import patch
@@ -2170,7 +2210,7 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(client.get(url+"/browse",params={"path":"/data","role":role}).status_code,409)
                 settings={role:"/bookorbit-drop/"+role for role in storage.FIELDS}
                 self.assertEqual(client.post(url,json=settings).status_code,200)
-                self.assertEqual(client.get(url).json()["settings"],{**settings,"export_layout":"flat","export_audio_layout":"author_series_book"})
+                self.assertEqual(client.get(url).json()["settings"],{**settings,"export_layout":"flat","export_audio_layout":"author_series_book","export_template":"","export_audio_template":""})
                 self.assertIn("/bookorbit-drop/export_audio",client.get(url).json()["choices"])
                 self.assertEqual(client.post(url,json={**settings,"export_audio":"/library/new/audio"}).status_code,200)
                 self.assertTrue((external/"new"/"audio").is_dir())
