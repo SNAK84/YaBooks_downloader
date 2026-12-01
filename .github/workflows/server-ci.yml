@@ -47,6 +47,8 @@ jobs:
           test ! -e compose.build.yaml
           test ! -e compose.bookorbit.yaml
           test ! -e compose.yandex.yaml
+          docker compose -f deploy/truenas.yaml config --quiet
+          python scripts/check_truenas_compose.py
       - run: docker build -t yabooks-ci .
       - name: Smoke test container
         run: |
@@ -60,16 +62,30 @@ jobs:
             sleep 1
           done
           exit 1
+      - name: Smoke test TrueNAS YAML with bind mounts
+        run: |
+          set -Eeuo pipefail
+          root=$(mktemp -d)
+          chmod 755 "$root"
+          sudo install -d -m 770 -o 568 -g 3000 "$root/data" "$root/storage" "$root/export"
+          # Use the same template, changing only test host paths and the host port.
+          sed -e "s|/mnt/NVME/YaBooks/|$root/|g" -e 's|"8788:8788"|"127.0.0.1:18788:8788"|' deploy/truenas.yaml > "$root/compose.yaml"
+          project=yabooks-truenas-ci
+          trap 'docker compose -p "$project" -f "$root/compose.yaml" down; sudo rm -rf -- "$root"' EXIT
+          docker tag yabooks-ci ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.32
+          docker compose -p "$project" -f "$root/compose.yaml" up -d --no-build --pull never --wait --wait-timeout 180
+          curl -fsS http://127.0.0.1:18788/api/v1/health | python -c 'import json,sys; d=json.load(sys.stdin); assert d["status"]=="ok" and d["database"]=="ready" and d["version"]=="2.0.0-alpha.32"'
+          docker compose -p "$project" -f "$root/compose.yaml" exec -T yabooks python -c 'import os; from pathlib import Path; assert (os.getuid(),os.getgid())==(568,3000); assert all(os.access(p,os.W_OK|os.X_OK) for p in ("/data","/storage","/bookorbit-drop")); assert Path("/data/yabooks.sqlite3").is_file()'
       - name: Export tested image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
         run: |
-          docker tag yabooks-ci ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.31
-          docker save ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.31 | gzip -1 > yabooks-alpha31-amd64.tar.gz
+          docker tag yabooks-ci ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.32
+          docker save ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.32 | gzip -1 > yabooks-alpha32-amd64.tar.gz
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
         with:
-          name: yabooks-alpha31-amd64
-          path: yabooks-alpha31-amd64.tar.gz
+          name: yabooks-alpha32-amd64
+          path: yabooks-alpha32-amd64.tar.gz
           retention-days: 14
       - name: Publish tested image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/v2'
@@ -77,5 +93,5 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.31
+          docker push ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.32
           docker logout ghcr.io

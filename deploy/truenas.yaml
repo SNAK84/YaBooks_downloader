@@ -1,0 +1,44 @@
+# TrueNAS SCALE 25.10+ — Apps / Discover / Install via YAML.
+# Example host paths: create datasets or directories first and adjust to your NAS.
+# For migration keep ALL existing mount destinations and actual sources.
+# Do not run two instances using the same database or host port.
+services:
+  yabooks:
+    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.32
+    restart: unless-stopped
+    user: "568:3000"
+    ports:
+      # LAN access; restrict exposure with your network firewall.
+      - "8788:8788"
+    volumes:
+      - type: bind
+        source: /mnt/NVME/YaBooks/data
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/NVME/YaBooks/storage
+        target: /storage
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/NVME/YaBooks/export
+        target: /bookorbit-drop
+        bind:
+          create_host_path: false
+      # Optional additional host paths: retain their container destinations.
+    environment:
+      YABOOKS_YANDEX_ENABLED: "1"
+      YABOOKS_OAUTH_CLIENT_ID: ""
+      YABOOKS_OAUTH_CLIENT_SECRET: ""
+      YABOOKS_OAUTH_CALLBACK_URL: ""
+      YABOOKS_EXPORT_ENABLED: "0"
+      YABOOKS_OPDS_CATALOGS: "[]"
+      YABOOKS_SECURE_COOKIE: "0"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=32m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
