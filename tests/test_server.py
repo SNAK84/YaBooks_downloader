@@ -165,6 +165,13 @@ class ServerTests(unittest.TestCase):
         from server.layout import workspace_start
         self.assertEqual(COOKIE,"yabooks_session")
         self.assertEqual(SCHEMA_VERSION,14)
+        from xml.etree import ElementTree as ET
+        for data in (brand.ICON,*brand.LOGOS.values()):
+            node=ET.fromstring(data)
+            self.assertTrue(node.tag.endswith("svg"))
+            self.assertIn('id="bookfetch-mark"',data)
+            self.assertNotIn("<script",data)
+            self.assertNotIn("<image",data)
         for active in (None,"users"):
             html=workspace_start(active)
             self.assertIn('src="/favicon.svg"',html)
@@ -179,10 +186,28 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(icon.status_code,200)
                 self.assertIn("image/svg+xml",icon.headers["content-type"])
                 self.assertEqual(icon.text,brand.ICON)
+                for theme in ("light","dark"):
+                    response=client.get("/brand/logo-"+theme+".svg")
+                    self.assertEqual(response.status_code,200)
+                    self.assertIn("image/svg+xml",response.headers["content-type"])
+                    self.assertEqual(response.text,brand.LOGOS[theme])
+                self.assertIn('class="loginbrand"',client.get("/login").text)
                 set_password(root/"yabooks.sqlite3",PASSWORD)
                 client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
                 self.assertEqual(client.get("/api/v1/info").json()["name"],brand.NAME)
                 self.assertEqual(client.get("/api/v1/health").json()["version"],VERSION)
+
+    def test_brand_theme_contrast(self):
+        import re
+        from server.layout import UI_CSS
+        tokens=dict((name,(light,dark)) for name,light,dark in re.findall(r"--app-([a-z-]+):light-dark\((#[0-9a-f]{6}),(#[0-9a-f]{6})\)",UI_CSS))
+        def lum(color):
+            channels=[int(color[i:i+2],16)/255 for i in (1,3,5)]
+            return sum(w*(v/12.92 if v<=.04045 else ((v+.055)/1.055)**2.4) for w,v in zip((.2126,.7152,.0722),channels))
+        for mode in (0,1):
+            for fg,bg in (("text","bg"),("text","panel"),("muted","panel"),("placeholder","field"),("accent","panel"),("onaccent","accent"),("onaccent","accent-hover")):
+                a,b=sorted((lum(tokens[fg][mode]),lum(tokens[bg][mode])))
+                self.assertGreaterEqual((b+.05)/(a+.05),4.5,(fg,bg,mode))
 
     def test_auth_and_logout(self):
         with tempfile.TemporaryDirectory() as tmp:

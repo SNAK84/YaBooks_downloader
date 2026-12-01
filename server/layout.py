@@ -14,7 +14,7 @@ def workspace_start(active=None):
     standalone=active=="users"
     title="Пользователи" if standalone else "Добавить книги"
     description="Управление локальными аккаунтами и сеансами." if standalone else "Выберите произведение и формат."
-    parts=[f'<div class="workspace"><header class="appheader"><a class="brand" href="/" title="{brand.NAME} · {brand.TAGLINE}"><img src="/favicon.svg" width="36" height="36" alt=""> {brand.SHORT_NAME} <small>{brand.PUBLISHER}</small></a><details class="thememenu"><summary id="theme-trigger" aria-label="Тема оформления" title="Тема оформления"><svg data-theme-icon="system" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><svg data-theme-icon="light" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42M6.35 17.65l-1.42 1.42"/></svg><svg data-theme-icon="dark" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.9 13.35A9 9 0 0 1 10.65 3.1a9 9 0 1 0 10.25 10.25Z"/></svg></summary><div class="themepopup" aria-label="Выбор темы"><button type="button" data-theme-choice="system" aria-pressed="true"><svg data-theme-icon="system" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>Системная</span></button><button type="button" data-theme-choice="light" aria-pressed="false"><svg data-theme-icon="light" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42M6.35 17.65l-1.42 1.42"/></svg><span>Светлая</span></button><button type="button" data-theme-choice="dark" aria-pressed="false"><svg data-theme-icon="dark" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.9 13.35A9 9 0 0 1 10.65 3.1a9 9 0 1 0 10.25 10.25Z"/></svg><span>Тёмная</span></button></div></details></header>',
+    parts=[f'<div class="workspace"><header class="appheader"><a class="brand" href="/" title="{brand.NAME} · {brand.TAGLINE}">{brand.lockup()}</a><details class="thememenu"><summary id="theme-trigger" aria-label="Тема оформления" title="Тема оформления"><svg data-theme-icon="system" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><svg data-theme-icon="light" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42M6.35 17.65l-1.42 1.42"/></svg><svg data-theme-icon="dark" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.9 13.35A9 9 0 0 1 10.65 3.1a9 9 0 1 0 10.25 10.25Z"/></svg></summary><div class="themepopup" aria-label="Выбор темы"><button type="button" data-theme-choice="system" aria-pressed="true"><svg data-theme-icon="system" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>Системная</span></button><button type="button" data-theme-choice="light" aria-pressed="false"><svg data-theme-icon="light" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42M6.35 17.65l-1.42 1.42"/></svg><span>Светлая</span></button><button type="button" data-theme-choice="dark" aria-pressed="false"><svg data-theme-icon="dark" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.9 13.35A9 9 0 0 1 10.65 3.1a9 9 0 1 0 10.25 10.25Z"/></svg><span>Тёмная</span></button></div></details></header>',
            '<div class="layout"><nav aria-label="Разделы"><small class="navlabel">БИБЛИОТЕКА</small>']
     for key, icon, label in NAV_ITEMS:
         if key=="users":
@@ -33,18 +33,18 @@ def workspace_start(active=None):
 UI_CSS = """
 :root{
  color-scheme:light dark;
- --app-bg:light-dark(#f1f5f9,#0d1522);
- --app-panel:light-dark(#ffffff,#192537);
- --app-raised:light-dark(#eaf0f8,#25354b);
- --app-field:light-dark(#f8fafc,#111c2c);
- --app-line:light-dark(#cbd5e1,#3d5069);
- --app-control-line:light-dark(#8291a6,#667b95);
- --app-text:light-dark(#172437,#eef3fb);
- --app-muted:light-dark(#465971,#bac9dc);
- --app-placeholder:light-dark(#54657a,#a3b4ca);
- --app-accent:light-dark(#245ac4,#92baff);
- --app-accent-hover:light-dark(#1949a8,#afccff);
- --app-onaccent:light-dark(#ffffff,#10203b);
+ --app-bg:light-dark(#f4f4fa,#101321);
+ --app-panel:light-dark(#ffffff,#1b2032);
+ --app-raised:light-dark(#ecebf9,#292d45);
+ --app-field:light-dark(#faf9ff,#141827);
+ --app-line:light-dark(#d4d5e4,#424965);
+ --app-control-line:light-dark(#858aa2,#747e9a);
+ --app-text:light-dark(#0c153f,#f1f0ff);
+ --app-muted:light-dark(#46506a,#c0c3d6);
+ --app-placeholder:light-dark(#555d77,#aeb4ca);
+ --app-accent:light-dark(#4b28d6,#b5a4ff);
+ --app-accent-hover:light-dark(#3d1db9,#c8bbff);
+ --app-onaccent:light-dark(#ffffff,#17102e);
  --app-danger:light-dark(#a51c30,#ffb4bc);
  --app-success:light-dark(#166534,#86efac);
  --app-warning:light-dark(#92400e,#fcd69a);
@@ -57,8 +57,14 @@ body:has(.appheader)>h1,body:has(.appheader)>small{display:none}
 .workspace{--line:var(--app-line);--panel:var(--app-panel);--muted:var(--app-raised);--accent:var(--app-accent);font-size:15px;line-height:1.55}
 .workspace .appheader{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 0;border-bottom:1px solid var(--line);margin-bottom:20px;min-height:44px}
 .workspace .brand{display:flex;align-items:center;gap:9px;font-weight:750;font-size:21px;text-decoration:none;color:inherit;min-width:0}
-.workspace .brand>img{display:block;width:36px;height:36px;flex:none;border-radius:10px}
-.workspace .brand small{font-size:13px;font-weight:500;color:var(--app-muted);opacity:1}
+.workspace .brand>img,.loginbrand>img{display:block;width:44px;height:44px;flex:none;object-fit:contain}
+.brandword{display:block;white-space:nowrap;line-height:1.04;font-size:24px;letter-spacing:-.7px;font-weight:750;color:var(--app-text)}
+.brandfetch{color:var(--app-accent)}
+.workspace .brand .brandword small,.loginbrand .brandword small{display:block;font-size:12px;line-height:1.35;letter-spacing:.15px;font-weight:500;color:var(--app-muted);opacity:1;margin-top:3px}
+.loginbrand{display:flex;align-items:center;gap:12px;margin:0 0 7px}
+.loginbrand>img{width:60px;height:60px}
+.loginbrand .brandword{font-size:32px}
+.loginbrand .brandword small{font-size:15px}
 .workspace .maincolumn{min-width:0}
 .workspace .source-divider{border:0;border-top:1px solid var(--line);margin:18px 0}
 .workspace .yandex-search-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;margin:6px 0;border:1px solid var(--line);border-radius:10px}.workspace .yandex-search-card>div{min-width:0;flex:1}.workspace .yandex-search-cover{position:relative;display:grid;place-items:center;flex:0 0 64px;width:64px;height:96px;border-radius:6px;overflow:hidden;background:var(--panel);border:1px solid var(--line);font-size:24px;color:var(--app-muted)}.workspace .yandex-search-cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--panel)}.workspace .yandex-search-card>.yandex-search-actions{display:flex;flex:0 0 auto;align-items:center;gap:8px;flex-wrap:wrap}.workspace .yandex-search-group{margin:14px 0}.workspace .yandex-search-group h4{margin:10px 0 6px;font-size:.95rem}.workspace .yandex-search-card strong{overflow-wrap:anywhere}.workspace .yandex-search-card p{margin:4px 0}.workspace .yandex-search-card button,.workspace .yandex-search-card a{flex:none}@media(max-width:480px){.workspace .yandex-search-card{display:grid;grid-template-columns:52px minmax(0,1fr);gap:8px}.workspace .yandex-search-cover{width:52px;height:78px;grid-row:1 / 3}.workspace .yandex-search-card>.yandex-search-actions{grid-column:2;justify-content:flex-start}.workspace .yandex-search-card>.yandex-search-actions button{max-width:100%;white-space:normal}}
@@ -110,7 +116,9 @@ body:has(.appheader)>h1,body:has(.appheader)>small{display:none}
 @media(max-width:740px){
  body:has(.appheader){padding:0 12px;margin:0 auto}
  .workspace .appheader{margin-bottom:10px;padding:10px 0}
- .workspace .brand small{display:none}
+ .workspace .brand .brandword{font-size:21px}
+ .workspace .brand>img{width:40px;height:40px}
+ .workspace .brand .brandword small{font-size:11px}
  .workspace .layout{display:block}
  .workspace nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));position:static;margin-bottom:16px;padding:5px;gap:4px}
  .workspace nav button,.workspace nav a{width:100%;padding:9px;justify-content:center;text-align:center;font-size:.88rem}

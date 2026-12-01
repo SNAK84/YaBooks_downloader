@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1300" height="370" viewBox="55 350 1300 370" role="img" aria-label="BookFetch by NyxorLabs">
+  <defs>
+    <linearGradient id="spine" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#8b77ff"/><stop offset=".46" stop-color="#5123f5"/><stop offset="1" stop-color="#3822b7"/></linearGradient>
+    <linearGradient id="roof" x1="0" y1=".85" x2="1" y2=".15"><stop stop-color="#491cf5"/><stop offset="1" stop-color="#7862ff"/></linearGradient>
+    <linearGradient id="navy" x1="0" y1="0" x2=".95" y2=".9"><stop stop-color="#26306d"/><stop offset=".55" stop-color="#101945"/><stop offset="1" stop-color="#0c153f"/></linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2=".2" y2="1"><stop stop-color="#ffffff"/><stop offset="1" stop-color="#eef0fb"/></linearGradient>
+    <linearGradient id="ribbon" x1=".2" y1="0" x2=".8" y2="1"><stop stop-color="#866fff"/><stop offset="1" stop-color="#491cf5"/></linearGradient>
+  </defs>
+  <g id="bookfetch-mark" stroke-linejoin="round">
+    <path d="M160 441 294 375 Q315 364 339 380 L451 445 284 513Z" fill="url(#roof)"/>
+    <path d="M376 402 451 445 284 513 267 502 435 449Z" fill="#141d4d"/>
+    <path d="M160 441 284 505 Q246 522 221 556 Q202 579 203 607 L203 649 143 616 H123 Q112 616 112 606 Q112 595 123 595 H168 Q178 595 178 585 Q178 575 169 575 H169 Q160 575 160 564 Q160 554 169 554 Q178 554 178 544 Q178 535 169 535 H114 Q103 535 103 524 Q103 513 114 513 H198 Q208 513 208 503 Q208 493 198 493 H160Z" fill="url(#spine)"/>
+    <rect x="72" y="554" width="76" height="21" rx="10.5" fill="url(#spine)"/>
+    <path d="M284 505 451 445 Q469 456 465 485 Q463 520 433 541 Q469 548 470 581 Q472 614 446 636 L301 684 Q278 693 256 681 L203 649 V609 Q200 553 244 526Z" fill="url(#navy)" stroke="#8792c9" stroke-width="1.5"/>
+    <path d="M206 461 328 403 Q340 395 353 402 L435 449 303 501 Q286 509 271 500Z" fill="#fff"/>
+    <path d="M268 542 Q284 547 305 539 L403 502 Q417 497 417 514 V548 L298 591 Q268 603 252 585 Q241 574 247 557 Q253 545 268 542Z" fill="url(#paper)"/>
+    <path d="M254 607 Q273 617 294 610 L401 577 Q416 571 417 588 V620 L284 666 Q258 675 242 656 Q228 641 237 622 Q242 612 254 607Z" fill="url(#paper)"/>
+    <ellipse cx="331" cy="437" rx="26" ry="21" fill="none" stroke="#241461" stroke-width="9"/>
+    <path d="m351 451 18 13" fill="none" stroke="#241461" stroke-width="9" stroke-linecap="round"/>
+    <path d="M326 631 381 611 Q393 616 393 632 V688 L362 674 333 702 V650 Q333 639 326 631Z" fill="url(#ribbon)"/>
+  </g>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-weight="750" font-size="168" letter-spacing="-7">
+    <text x="508" y="570" textLength="394" lengthAdjust="spacingAndGlyphs" fill="#f1f0ff">Book</text>
+    <text x="902" y="570" textLength="429" lengthAdjust="spacingAndGlyphs" fill="#b5a4ff">Fetch</text>
+  </g>
+  <path d="M538 628H662 M1169 628H1303" stroke="#777eaa" stroke-width="5"/>
+  <text x="916" y="646" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="58" font-weight="500" fill="#c0c3d6">by NyxorLabs</text>
+</svg>
