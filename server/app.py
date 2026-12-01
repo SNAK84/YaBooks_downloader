@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field
 from server import auth, queue, engine, opds, metadata, covers, profiles, integration, yandex, yandex_oauth, audio_limits, storage, export_naming
 from server.dashboard import DASHBOARD
@@ -20,7 +21,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.32"
+VERSION = "2.0.0-alpha.33"
 SCHEMA_VERSION = 14
 LOG = logging.getLogger(__name__)
 
@@ -71,6 +72,15 @@ class Credentials(BaseModel):
     username: str = Field(max_length=64)
     password: str = Field(max_length=128)
 
+    @field_validator("username","password")
+    @classmethod
+    def valid_unicode(cls,value):
+        try:
+            value.encode("utf-8")
+        except UnicodeError:
+            raise ValueError("Invalid text") from None
+        return value
+
 
 class CatalogConfig(BaseModel):
     id: str = Field(min_length=1,max_length=40)
@@ -119,7 +129,14 @@ class NewJob(BaseModel):
             if url.scheme != "https" or not url.hostname or url.username or url.password or url.fragment or url.port not in (None, 443):
                 raise ValueError("HTTPS URL without credentials or fragment required")
             if url.query:
-                engine.check_reference(value)
+                # A reader link is normalized by create_job for Yandex only.
+                # Direct downloads still undergo the stricter direct URL policy.
+                try:
+                    _,_,changed=yandex.inspection_reference(value)
+                except yandex.AdapterError:
+                    changed=False
+                if not changed:
+                    engine.check_reference(value)
             return urlunsplit(("https", url.netloc.lower(), url.path or "/", url.query, ""))
         except (ValueError, engine.ProviderError):
             raise ValueError("Invalid or disallowed HTTPS URL parameters") from None
@@ -279,7 +296,7 @@ body:has(.workspace)>small{font-size:12px}
 .login-password{display:flex;gap:8px;align-items:center}.login-password input{flex:1;min-width:0;font-size:16px}.login-password button{margin:0;min-height:44px;flex:none}
 """ + UI_CSS + """</style>
 <script>""" + UI_JS + """</script>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.32 · DEPLOY-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.33 · TEST-001</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -291,16 +308,31 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        initialize(db_path)
-        worker = engine.Worker(db_path)
-        worker.start()
+        lock_fd=engine.acquire_instance_lock(db_path)
+        worker=None
         try:
+            initialize(db_path)
+            worker=engine.Worker(db_path)
+            worker.start()
             yield
         finally:
-            worker.close()
+            if worker is not None:
+                worker.close()
+            if worker is None or not worker.thread.is_alive():
+                os.close(lock_fd)
+            else:
+                # A blocked I/O operation may outlive the bounded shutdown.
+                # Keep the OS lock until process exit rather than permit overlap.
+                LOG.warning("Worker still stopping; retaining instance lock until process exit")
 
     app = FastAPI(title="YaBooks Downloader", version=VERSION, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request,exc):
+        # Pydantic error payloads can contain passwords, tokens, OPDS secrets
+        # and submitted objects. Never serialize them into HTTP responses.
+        return JSONResponse({"detail":"invalid_request"},status_code=422)
 
     @app.exception_handler(storage.StorageError)
     async def storage_error(request,exc):
@@ -453,7 +485,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     def add_batch(request: Request, body: list[NewJob]):
         require(request)
         require_json(request)
-        if not 1<=len(body)<=200 or any(j.provider!="yandex" or not j.export_authorized for j in body):
+        if not 1<=len(body)<=200 or any(j.provider!="yandex" or not j.export_authorized or j.catalog_id or j.profile_id is not None for j in body):
             raise HTTPException(422,"Invalid batch")
         for j in body:
             try:

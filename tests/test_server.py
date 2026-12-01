@@ -305,6 +305,91 @@ class ServerTests(unittest.TestCase):
                 self.assertIsNotNone(queue.claim(path / "yabooks.sqlite3",("direct",)))
                 self.assertIsNone(queue.claim(path / "yabooks.sqlite3",("direct",)))
 
+    def test_single_application_instance_and_lock_release(self):
+        from server import engine,queue
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with TestClient(create_app(root)) as first:
+                db=root/"yabooks.sqlite3"
+                job=queue.create(db,"https://example.org/a.epub","test","epub")
+                queue.claim(db,("pending",))
+                self.assertEqual(queue.get(db,job["id"])["status"],"running")
+                with self.assertRaisesRegex(RuntimeError,"Another YaBooks instance"):
+                    with TestClient(create_app(root)):
+                        pass
+                self.assertEqual(queue.get(db,job["id"])["status"],"running")
+                self.assertEqual(first.get("/api/v1/health").status_code,200)
+            with TestClient(create_app(root)) as restarted:
+                self.assertEqual(restarted.get("/api/v1/health").status_code,200)
+                self.assertEqual(queue.get(db,job["id"])["status"],"queued")
+            self.assertTrue((root/".yabooks-instance.lock").is_file())
+
+    def test_validation_never_echoes_credentials(self):
+        from server import auth
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with TestClient(create_app(root)) as client:
+                db=root/"yabooks.sqlite3"
+                set_password(db,PASSWORD)
+                secret="SENSITIVE-DO-NOT-ECHO-"*20
+                r=client.post("/api/v1/auth/login",json={"username":"admin","password":secret})
+                self.assertEqual(r.status_code,422)
+                self.assertEqual(r.json(),{"detail":"invalid_request"})
+                self.assertNotIn(secret,r.text)
+                r=client.post("/api/v1/auth/login",content=b'{"username":"admin","password":"\ud800"}',headers={"Content-Type":"application/json"})
+                self.assertEqual(r.status_code,422)
+                self.assertEqual(auth.login(db,"admin","\ud800"),(None,401))
+                self.assertEqual(client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD}).status_code,200)
+                r=client.post("/api/v1/settings/catalogs",json={"items":[{"id":"test","name":"Test","url":"https://example.org/","auth_type":"bearer","auth_secret":secret*10}]})
+                self.assertEqual(r.status_code,422)
+                self.assertEqual(r.json(),{"detail":"invalid_request"})
+                self.assertNotIn(secret,r.text)
+
+    def test_archive_rejects_protection_aliases_and_unsafe_entries(self):
+        import stat
+        import zipfile
+        from server import engine
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"unsafe.epub"
+            for name in ("META-INF/Encryption.XML","meta-inf/RIGHTS.xml","META-INF/license.lcpl"):
+                with zipfile.ZipFile(path,"w") as z:
+                    z.writestr("mimetype","application/epub+zip")
+                    z.writestr("META-INF/container.xml","<container/>")
+                    z.writestr(name,"<protected/>")
+                with self.assertRaisesRegex(engine.ProviderError,"encrypted_epub_unsupported"):
+                    engine.validate(path,"epub",lambda:None)
+            for name in ("folder/./page.jpg","folder//page.jpg","../page.jpg"):
+                with zipfile.ZipFile(path,"w") as z:
+                    z.writestr(name,b"test")
+                with self.assertRaisesRegex(engine.ProviderError,"unsafe_archive"):
+                    engine.validate(path,"cbz",lambda:None)
+            with zipfile.ZipFile(path,"w") as z:
+                info=zipfile.ZipInfo("page.jpg")
+                info.create_system=3
+                info.external_attr=(stat.S_IFLNK|0o777)<<16
+                z.writestr(info,"/etc/passwd")
+            with self.assertRaisesRegex(engine.ProviderError,"unsafe_archive"):
+                engine.validate(path,"cbz",lambda:None)
+
+    def test_reader_links_and_invalid_batch_do_not_create_partial_jobs(self):
+        from server import queue,yandex
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with TestClient(create_app(root)) as client:
+                db=root/"yabooks.sqlite3"
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                data={"source_url":"https://books.yandex.ru/reader/sample123?resource=serial&episode=1","format":"epub","provider":"yandex","export_authorized":True}
+                with patch.object(yandex,"configured",return_value=True),patch.object(yandex,"enabled",return_value=True),patch.object(queue,"claim",return_value=None):
+                    r=client.post("/api/v1/yandex/batch",json=[data,{**data,"profile_id":"invalid"}])
+                    self.assertEqual(r.status_code,422)
+                    self.assertEqual(queue.list_jobs(db,None,25,0)["total"],0)
+                    r=client.post("/api/v1/downloads",json=data)
+                    self.assertEqual(r.status_code,201)
+                    self.assertEqual(r.json()["source_url"],"https://books.yandex.ru/serials/sample123")
+                    self.assertEqual(client.post("/api/v1/downloads",json={**data,"provider":"direct"}).status_code,422)
+
     def test_direct_worker_and_validation(self):
         import zipfile
         from server import engine, queue

@@ -74,6 +74,14 @@ def configured(path):
 
 
 def login(path, username, password):
+    # Non-HTTP callers must also reject malformed Unicode cleanly.
+    if not isinstance(username,str) or not isinstance(password,str) or len(username)>64 or len(password)>PASSWORD_MAX:
+        return None,401
+    try:
+        username.encode("utf-8")
+        password.encode("utf-8")
+    except UnicodeError:
+        return None,401
     now = int(time.time())
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")

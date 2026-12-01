@@ -1,5 +1,7 @@
 """Public HTTPS provider for authorized, unencrypted EPUB/CBZ."""
 import http.client
+import fcntl
+import stat
 import ipaddress
 import logging
 import os
@@ -34,6 +36,24 @@ class ProviderError(Exception):
 
 class Interrupted(Exception):
     pass
+
+
+def acquire_instance_lock(db_path):
+    """One running application per data directory; do not unlink the lock inode."""
+    root=Path(db_path).parent
+    root.mkdir(parents=True,exist_ok=True)
+    fd=os.open(root/".yabooks-instance.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise RuntimeError("Unsafe application lock file")
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Another YaBooks instance is using this data directory") from None
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def check_reference(url):
@@ -200,18 +220,24 @@ def validate(path, fmt, check, *, repair_mimetype=False):
         with zipfile.ZipFile(path) as z:
             entries = z.infolist()
             names = set()
+            normalized_names = set()
             if not entries or len(entries)>5000 or sum(i.file_size for i in entries)>MAX_EXPANDED:
                 raise ProviderError("archive_limit")
             for i in entries:
                 p = PurePosixPath(i.filename)
                 if i.flag_bits & 1:
                     raise ProviderError("encrypted_archive_unsupported")
-                if (p.is_absolute() or ".." in p.parts or chr(92) in i.filename
-                        or ":" in i.filename or i.filename in names):
+                canonical=p.as_posix()
+                mode=stat.S_IFMT(i.external_attr>>16) if i.create_system==3 else 0
+                if (p.is_absolute() or not p.parts or any(part in ("",".","..") for part in i.filename.rstrip("/").split("/"))
+                        or chr(92) in i.filename or ":" in i.filename or i.filename in names
+                        or canonical in normalized_names or mode not in (0,stat.S_IFREG,stat.S_IFDIR)
+                        or (mode==stat.S_IFDIR and not i.is_dir())):
                     raise ProviderError("unsafe_archive")
                 names.add(i.filename)
+                normalized_names.add(canonical)
             if fmt == "epub":
-                if "META-INF/encryption.xml" in names:
+                if any(n.lower() in ("meta-inf/encryption.xml","meta-inf/rights.xml","meta-inf/license.lcpl") for n in names):
                     raise ProviderError("encrypted_epub_unsupported")
                 if "META-INF/container.xml" not in names:
                     raise ProviderError("epub_missing_container")
@@ -230,8 +256,6 @@ def validate(path, fmt, check, *, repair_mimetype=False):
                         repair = True
                 if repair:
                     # Only repair an existing conventional, unprotected EPUB package.
-                    if any(n.lower() in ("meta-inf/rights.xml","meta-inf/license.lcpl") for n in names):
-                        raise ProviderError("encrypted_epub_unsupported")
                     try:
                         container=metadata.xml(z,"META-INF/container.xml")
                         if container.tag!=metadata.CONTAINER+"container":
