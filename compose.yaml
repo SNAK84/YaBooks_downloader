@@ -5,7 +5,7 @@ services:
       context: .
     container_name: yabooks-downloader
     restart: unless-stopped
-    user: "568:568"
+    user: "568:3000"
     ports:
       - "${YABOOKS_BIND_IP:-127.0.0.1}:${YABOOKS_PORT:-8788}:8788"
     volumes:
