@@ -5,3 +5,7 @@ Search by title or author via the official public Yandex Books search page, open
 ## alpha.30.1 — experimental inline metadata search
 
 Anonymous fixed GraphQL search using the published MIT search document from stepan163s/yandex-book-api. License retained in server/LICENSE-yandex-book-api.txt. No token, spoofed client identifiers, redirects, automatic retry or private-account operations. Reject denial and GraphQL errors; bounded JSON, two simultaneous requests, max 300 displayed items. Only supported book/audio/comic/series metadata and validated canonical links are returned; no profile information or remote images. Client filter applies to loaded results. Choosing a result uses existing inspect and consent flow. Public website fallback remains. Live anonymous access is not verified; service permission and stability remain outstanding. Synthetic tests only; no new dependencies or DB schema.
+
+## alpha.30.2
+
+Operator confirmed live anonymous search. Luna 84 exposes text editions under /serials/; the query already requested TextSerial, but normalization excluded it. Preserve this distinct metadata type, episode counts and official reading links. Text filter includes EPUB and serial; EPUB-only filter remains exact. Series count when supplied; series type not inferred from title. No serial export or unsupported URL rewriting. Live response contents not inspected; regression fixture covers TextSerial. Actual new search results still require verification.

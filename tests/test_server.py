@@ -2334,12 +2334,16 @@ class ServerTests(unittest.TestCase):
             return httpx.Response(200,json={"data":{"search":{"page":[
                 {"__typename":"TextBook","book":{"uuid":"abc123","name":"Дозор","authors":[{"name":"Автор"}]}},
                 {"__typename":"AudioBook","book":{"uuid":"audio123","name":"Дозор"}},
-                {"__typename":"Series","uuid":"series123","name":"Серия"},
+                {"__typename":"Series","uuid":"series123","name":"Серия","items":{"total":3}},
+                {"__typename":"TextSerial","book":{"uuid":"serial123","name":"Сериал"},"episodes":{"total":9}},
                 {"__typename":"User","uuid":"private","name":"Не показывать"},
                 {"__typename":"TextBook","book":{"uuid":"../bad","name":"Bad"}}
             ],"cursor":"next"}}})
         result=yandex_search.search("Дозор",transport=httpx.MockTransport(handler))
-        self.assertEqual([x["format"] for x in result["items"]],["epub","audio","series"])
+        self.assertEqual([x["format"] for x in result["items"]],["epub","audio","series","serial"])
+        self.assertEqual(result["items"][2]["parts_count"],3)
+        self.assertEqual(result["items"][3]["source_url"],"https://books.yandex.ru/serials/serial123")
+        self.assertEqual(result["items"][3]["parts_count"],9)
         self.assertEqual(result["items"][0]["source_url"],"https://books.yandex.ru/books/abc123")
         self.assertEqual(result["next"],"next")
         self.assertEqual(len(calls),1)

@@ -67,6 +67,7 @@ fragment topicFragment on Topic { name slug totalBook uuid parent { name slug to
 
 TYPES = {
     "TextBook": ("books", "epub"),
+    "TextSerial": ("serials", "serial"),
     "AudioBook": ("audiobooks", "audio"),
     "ComicBook": ("comicbooks", "cbz"),
     "Series": ("series", "series"),
@@ -102,8 +103,12 @@ def normalize(payload):
         seen.add(source_url)
         authors=book.get("authors")
         names=[metadata.clean(a.get("name")) for a in authors[:30] if isinstance(a,dict)] if isinstance(authors,list) else []
-        items.append({"title":title,"authors":metadata.clean(", ".join(dict.fromkeys(n for n in names if n)),500),
-                      "format":fmt,"source_url":source_url})
+        item={"title":title,"authors":metadata.clean(", ".join(dict.fromkeys(n for n in names if n)),500),
+              "format":fmt,"source_url":source_url}
+        counter=entry.get("episodes" if fmt=="serial" else "items" if fmt=="series" else "")
+        if isinstance(counter,dict) and type(counter.get("total")) is int and 0<=counter["total"]<=100000:
+            item["parts_count"]=counter["total"]
+        items.append(item)
     cursor=result.get("cursor")
     return {"items":items,"next":cursor if isinstance(cursor,str) and len(cursor)<=4096 else "",
             "limited":len(page)>100}
