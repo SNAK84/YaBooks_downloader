@@ -1620,16 +1620,16 @@ class ServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tokenfile=Path(tmp)/"secrets"/"yandex"/"token.txt"
             flow=yandex_oauth.ImplicitFlow()
-            with patch.dict("os.environ",{"YABOOKS_OAUTH_CLIENT_ID":"","YABOOKS_YANDEX_ENABLED":"1"}),patch.object(yandex,"TOKEN",tokenfile):
+            with patch.dict("os.environ",{"YABOOKS_OAUTH_CLIENT_ID":"own-client","YABOOKS_OAUTH_CLIENT_SECRET":"","YABOOKS_YANDEX_ENABLED":"1"}),patch.object(yandex,"TOKEN",tokenfile):
                 self.assertTrue(yandex_oauth.implicit_available())
                 result=flow.start("local-admin")
                 params=parse_qs(urlsplit(result["authorization_url"]).query)
                 self.assertEqual(params["response_type"],["token"])
-                self.assertEqual(params["client_id"],[yandex_oauth.LEGACY_CLIENT_ID])
+                self.assertEqual(params["client_id"],["own-client"])
                 state=params["state"][0]
                 fragment=urlencode({"access_token":"synthetic-access","state":state,"token_type":"bearer"})
-                good="https://"+yandex_oauth.LEGACY_REDIRECT_HOST+"/#"+fragment
-                for invalid in ("https://example.org/#"+fragment,"https://"+yandex_oauth.LEGACY_REDIRECT_HOST+".evil.example/#"+fragment,good.replace(state,"wrong")):
+                good="https://oauth.yandex.ru/verification_code#"+fragment
+                for invalid in ("https://example.org/#"+fragment,"https://oauth.yandex.ru.evil.example/verification_code#"+fragment,good.replace(state,"wrong")):
                     with self.assertRaisesRegex(yandex.AdapterError,"oauth_invalid_response"):
                         flow.finish("local-admin",invalid)
                 with self.assertRaisesRegex(yandex.AdapterError,"oauth_no_attempt"):
@@ -1723,39 +1723,26 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(client.post(url+"finish",json={},headers={"sec-fetch-site":"cross-site"}).status_code,403)
 
 
-    def test_implicit_mobile_redirect_with_platform_query(self):
+    def test_oauth_no_unregistered_default_and_existing_token_preserved(self):
         from unittest.mock import patch
-        from urllib.parse import urlsplit,parse_qs,urlencode
         from server import yandex,yandex_oauth
         with tempfile.TemporaryDirectory() as tmp:
             tokenfile=Path(tmp)/"secrets"/"yandex"/"token.txt"
-            flow=yandex_oauth.ImplicitFlow()
-            with patch.dict("os.environ",{"YABOOKS_OAUTH_CLIENT_ID":"","YABOOKS_YANDEX_ENABLED":"1"}),patch.object(yandex,"TOKEN",tokenfile):
-                state=parse_qs(urlsplit(flow.start("admin")["authorization_url"]).query)["state"][0]
-                fragment=urlencode({"state":state,"access_token":"synthetic-mobile-token","token_type":"bearer","expires_in":"31536000","cid":"synthetic-client"})
-                base="https://"+yandex_oauth.LEGACY_REDIRECT_HOST
-                good=base+"/auth/finish?platform=ios#"+fragment
+            with patch.object(yandex,"TOKEN",tokenfile):
                 yandex.save_token("previous-synthetic-token")
-                for bad in (
-                    base+"/auth/finish?platform=ios&other=1#"+fragment,
-                    base+"/auth/finish?platform=ios&platform=ios#"+fragment,
-                    base+"/auth/finish?platform=unknown#"+fragment,
-                    base+"/unexpected?platform=ios#"+fragment,
-                    base+"/?platform=ios#"+fragment,
-                    good.replace("https:","http:",1),
-                    good.replace(yandex_oauth.LEGACY_REDIRECT_HOST,yandex_oauth.LEGACY_REDIRECT_HOST+".evil.example",1),
-                    good.replace(state,"incorrect",1),
-                    good+"&access_token=second-token",
-                    good.replace(state,"%D0%B0",1),
-                ):
-                    with self.assertRaisesRegex(yandex.AdapterError,"oauth_invalid_response"):
-                        flow.finish("admin",bad)
-                    self.assertEqual(yandex.read_token(),"previous-synthetic-token")
-                self.assertEqual(flow.finish("admin",good),{"status":"completed"})
-                self.assertEqual(yandex.read_token(),"synthetic-mobile-token")
-                with self.assertRaisesRegex(yandex.AdapterError,"oauth_no_attempt"):
-                    flow.finish("admin",good)
-
+                for value in ("",yandex_oauth.LEGACY_CLIENT_ID):
+                    env={"YABOOKS_OAUTH_CLIENT_ID":value,"YABOOKS_OAUTH_CLIENT_SECRET":"","YABOOKS_YANDEX_ENABLED":"1","YABOOKS_OAUTH_CALLBACK_URL":"https://example.org/oauth/yandex/callback"}
+                    with patch.dict("os.environ",env),patch.object(yandex_oauth,"post") as post:
+                        self.assertFalse(yandex_oauth.available())
+                        self.assertFalse(yandex_oauth.implicit_available())
+                        self.assertFalse(yandex_oauth.callback_available())
+                        with self.assertRaisesRegex(yandex.AdapterError,"oauth_not_configured"):
+                            yandex_oauth.DeviceFlow().start("admin")
+                        with self.assertRaisesRegex(yandex.AdapterError,"oauth_not_configured"):
+                            yandex_oauth.ImplicitFlow().start("admin")
+                        post.assert_not_called()
+                        self.assertEqual(yandex.read_token(),"previous-synthetic-token")
+                        self.assertTrue(yandex.configured())
 
     def test_audio_limits_persist_and_validate(self):
         from server import audio_limits

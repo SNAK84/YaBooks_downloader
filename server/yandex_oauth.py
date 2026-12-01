@@ -19,7 +19,7 @@ BASE="https://oauth.yandex.ru"
 def credentials():
     client=os.environ.get("YABOOKS_OAUTH_CLIENT_ID","").strip()
     secret=os.environ.get("YABOOKS_OAUTH_CLIENT_SECRET","").strip()
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}",client) or len(secret)>256 or any(ord(c)<33 or ord(c)>126 for c in secret):
+    if client==LEGACY_CLIENT_ID or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}",client) or len(secret)>256 or any(ord(c)<33 or ord(c)>126 for c in secret):
         raise yandex.AdapterError("oauth_not_configured")
     return client,secret
 
@@ -143,17 +143,13 @@ class DeviceFlow:
             return {"status":"completed"}
 
 
-# Public OAuth application identifier used by the original CLI. Use only
-# where the application owner permits this authorization flow.
+# Identifier of the original third-party application: explicitly rejected.
+# Retained only to prevent accidental use of the former default.
 LEGACY_CLIENT_ID="4483e97bab6e486a9822973109a14d05"
-LEGACY_REDIRECT_HOST="yx"+LEGACY_CLIENT_ID+".oauth.yandex.ru"
 
 
 def implicit_client():
-    value=os.environ.get("YABOOKS_OAUTH_CLIENT_ID","").strip() or LEGACY_CLIENT_ID
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}",value):
-        raise yandex.AdapterError("oauth_not_configured")
-    return value
+    return credentials()[0]
 
 
 def implicit_available():
@@ -180,9 +176,8 @@ class ImplicitFlow:
             raise yandex.AdapterError("oauth_not_configured")
         client=implicit_client()
         state=secrets.token_urlsafe(32)
-        params={"response_type":"token","client_id":client,"state":state}
-        if client!=LEGACY_CLIENT_ID:
-            params["redirect_uri"]="https://oauth.yandex.ru/verification_code"
+        params={"response_type":"token","client_id":client,"state":state,
+                "redirect_uri":"https://oauth.yandex.ru/verification_code"}
         with self.lock:
             self.pending={"owner":DeviceFlow.owner(session),"state":state,"expires":time.monotonic()+600,"client":client}
         return {"authorization_url":BASE+"/authorize?"+urlencode(params),"expires_in":600}
@@ -204,15 +199,7 @@ class ImplicitFlow:
                 url=urlsplit(result_url)
                 if url.scheme!="https" or url.port not in (None,443) or url.username is not None or url.password is not None:
                     raise ValueError()
-                # The original CLI's registered mobile redirect includes a
-                # platform selector in the query, while OAuth data is in
-                # the fragment. Allow only the observed route and selector.
-                legacy=p["client"]==LEGACY_CLIENT_ID and url.hostname==LEGACY_REDIRECT_HOST and (
-                    (url.path in ("","/") and not url.query)
-                    or (url.path=="/auth/finish" and url.query=="platform=ios")
-                )
-                verification=url.hostname=="oauth.yandex.ru" and url.path=="/verification_code" and not url.query
-                if not (legacy or verification):
+                if url.hostname!="oauth.yandex.ru" or url.path!="/verification_code" or url.query:
                     raise ValueError()
                 fields=parse_qs(url.fragment,keep_blank_values=True,strict_parsing=True,max_num_fields=16)
                 states=fields.get("state",[])
