@@ -1,4 +1,4 @@
-"""Opt-in adapter for authorized, unencrypted EPUB exports via the local client.
+"""Adapter for authorized, unencrypted exports using the server HTTP client.
 
 No interactive authentication, no DRM removal, no retry on access denial.
 """
@@ -18,7 +18,6 @@ from urllib.parse import urlsplit, urlunsplit, urljoin
 from server import progress, audio_limits, resume_cache
 from contextlib import nullcontext
 
-SOURCE = Path("/legacy")
 TOKEN = Path(os.environ.get("YABOOKS_DATA_DIR","/data")) / "secrets" / "yandex" / "token.txt"
 MAX_BYTES = 100 * 1024 * 1024
 MAX_METADATA = 1024 * 1024
@@ -101,7 +100,7 @@ def read_token():
 def configured():
     try:
         read_token()
-        return (SOURCE/"src/downloader.py").is_file()
+        return True
     except AdapterError:
         return False
 
@@ -384,19 +383,105 @@ def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off",lim
                 shutil.rmtree(attempt,ignore_errors=True)
 
 
-async def export_epub(url, target, mode=None, report=progress.noop, quality="max", bitrate=0, vbr="off"):
-    # Use the existing local client without the interactive 401 handler.
+# Server-side transport. No imports from the CLI checkout or interactive login.
+API_ORIGIN = "https://api.bookmate.yandex.net"
+API_ROOT = API_ORIGIN + "/api/v5/"
+RESOURCE_PATHS = {"book": "books", "audiobook": "audiobooks", "comicbook": "comicbooks"}
+
+
+def normalize_resource(root, kind):
+    """Translate a resource response into the existing server metadata contract."""
+    from server.metadata import clean
+    if not isinstance(root, dict):
+        raise AdapterError("yandex_invalid_metadata")
+    book = root.get(kind, root)
+    if not isinstance(book, dict) or not clean(book.get("title")):
+        raise AdapterError("yandex_invalid_metadata")
+
+    def labels(value, *, split=False):
+        if isinstance(value, str):
+            value = value.split(",") if split else [value]
+        if not isinstance(value, list):
+            return []
+        return [label for item in value[:100]
+                if (label := clean((item.get("name") or item.get("title")) if isinstance(item, dict) else item))]
+
+    def people(role):
+        for obj in (root, book):
+            names = list(dict.fromkeys(labels(obj.get(role+"_objects")) + labels(obj.get(role), split=True)))
+            if names:
+                return names[:30]
+        return []
+
+    series = []
+    raw = book.get("series_list") or root.get("series_list")
+    if isinstance(raw, list):
+        for entry in raw[:30]:
+            if isinstance(entry, dict) and clean(entry.get("title")):
+                index = entry.get("position_label") or entry.get("position")
+                if not isinstance(index, (str, int, float)) or isinstance(index, bool):
+                    index = ""
+                series.append({"title": clean(entry["title"]), "position_label": clean(str(index), 40)})
+    cover = root.get("cover") or book.get("cover")
+    cover_url = next((cover[k] for k in ("large", "medium", "small")
+                      if isinstance(cover.get(k), str) and cover[k]), None) if isinstance(cover, dict) else None
+    return {
+        "title": clean(book.get("title")),
+        "annotation": clean(book.get("annotation"), 8000),
+        "language": clean(book.get("language"), 40),
+        "publication_date": clean(book.get("publication_date"), 40),
+        "original_year": book.get("original_year"),
+        "authors": people("authors"),
+        "narrators": people("narrators"),
+        "genres": [name for name in labels(book.get("topics")) if name not in ("Виртуальный рассказчик", "Аудио")],
+        "publishers": labels(book.get("publishers")),
+        "series_list": series,
+        "cover_url": cover_url,
+    }
+
+
+class ResourceClient:
+    """Bounded authenticated JSON requests to the fixed service origin."""
+    def __init__(self, token, transport=None):
+        import httpx
+        self.client = httpx.AsyncClient(
+            timeout=httpx.Timeout(120, connect=15), follow_redirects=False,
+            trust_env=False, transport=transport,
+            headers={"auth-token": token, "User-Agent": "YaBooks-Server/2"})
+
+    async def api_get(self, url):
+        if not url.startswith(API_ROOT):
+            raise AdapterError("yandex_forbidden")
+        # A playlist may contain thousands of authorized chapter references.
+        limit = 16 * MAX_METADATA if url.endswith("/playlists.json") else MAX_METADATA
+        async with self.client.stream("GET", url, headers={"Accept": "application/json"}) as response:
+            response.raise_for_status()
+            raw = bytearray()
+            async for chunk in response.aiter_bytes(65536):
+                raw.extend(chunk)
+                if len(raw) > limit:
+                    raise AdapterError("yandex_invalid_metadata")
+        try:
+            result = json.loads(raw)
+        except (ValueError, UnicodeError):
+            raise AdapterError("yandex_invalid_metadata") from None
+        if not isinstance(result, dict):
+            raise AdapterError("yandex_invalid_metadata")
+        return result
+
+    async def resource(self, uid, kind):
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,160}", uid) or kind not in RESOURCE_PATHS:
+            raise AdapterError("yandex_invalid_reference")
+        root = await self.api_get(API_ROOT + RESOURCE_PATHS[kind] + "/" + uid)
+        return root, normalize_resource(root, kind)
+
+    async def close(self):
+        await self.client.aclose()
+
+
+async def export_epub(url, target, mode=None, report=progress.noop, quality="max", bitrate=0, vbr="off", *, transport=None):
     import httpx
     from server import engine, prepare_epub, prepare_cbz, prepare_audio
-    sys.path.insert(0,str(SOURCE))
-    from src.downloader import YandexBooksDownloader
-    from src.config import URLS
-
-    class NonInteractive(YandexBooksDownloader):
-        async def api_get(self,url):
-            response=await self.client.get(url,follow_redirects=False)
-            response.raise_for_status()
-            return response.json()
 
     try:
         token=read_token()
@@ -405,15 +490,10 @@ async def export_epub(url, target, mode=None, report=progress.noop, quality="max
     uid=reference(url)
     fmt=source_format(url)
     kind="audiobook" if fmt=="audio" else "comicbook" if fmt=="cbz" else "book"
-    client=NonInteractive()
+    client=ResourceClient(token, transport=transport)
     try:
-        await client.initialize(token)
-        # Do not imitate a mobile device or automatically follow redirects.
-        client.client.headers.pop("app-user-agent",None)
-        client.client.headers["User-Agent"]="YaBooks-Server/2"
-        client.client.follow_redirects=False
         report("metadata")
-        info,details=await client.get_resource_info(uid,kind)
+        info,details=await client.resource(uid,kind)
         report("metadata",title=details.get("title",""))
         book=info.get(kind,info)
         if fmt=="audio":
@@ -426,7 +506,7 @@ async def export_epub(url, target, mode=None, report=progress.noop, quality="max
         if fmt=="cbz":
             # Only a service-provided archive, never reconstructed viewer pages.
             # A separate permission to export is required by the job API.
-            meta=await client.api_get(URLS["comicbook_meta"].format(uuid=uid))
+            meta=await client.api_get(API_ROOT+"comicbooks/"+uid+"/metadata.json")
             uris=meta.get("uris",{}) if isinstance(meta,dict) else {}
             archive=uris.get("zip") if isinstance(uris,dict) else None
             if not isinstance(archive,str) or not archive:
@@ -437,7 +517,7 @@ async def export_epub(url, target, mode=None, report=progress.noop, quality="max
                     or parsed.port not in (None,443) or parsed.username or parsed.password or parsed.fragment):
                 return 24
         else:
-            archive=URLS["book_content"].format(uuid=uid)
+            archive=API_ROOT+"books/"+uid+"/content/v4"
         report("downloading",bytes_done=0,file_bytes=0)
         started=time.monotonic()
         async with client.client.stream("GET",archive,follow_redirects=False) as response:
@@ -472,6 +552,8 @@ async def export_epub(url, target, mode=None, report=progress.noop, quality="max
         if exc.response.status_code==429:
             return 15
         return {401:33,403:34,404:35}.get(exc.response.status_code,4)
+    except AdapterError as exc:
+        return VALIDATION_EXIT.get(str(exc),4)
     except (engine.ProviderError,prepare_epub.PreparationError,prepare_audio.AudioError) as exc:
         return VALIDATION_EXIT.get(str(exc),5)
     except Exception:

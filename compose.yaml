@@ -1,6 +1,6 @@
 services:
   yabooks:
-    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.24.2
+    image: ghcr.io/snak84/yabooks-downloader:2.0.0-alpha.25
     build:
       context: .
     container_name: yabooks-downloader
@@ -12,12 +12,6 @@ services:
       - "${YABOOKS_DATA_PATH:-/mnt/NVME/YaBooks/data}:/data"
       - "${YABOOKS_STORAGE_PATH:-yabooks-storage}:/storage"
       # Additional host directories may be mounted under /storage/<name>.
-      - type: bind
-        source: ./src
-        target: /legacy/src
-        read_only: true
-        bind:
-          create_host_path: false
       - "${YABOOKS_EXPORT_PATH:-yabooks-export}:/bookorbit-drop"
     environment:
       YABOOKS_YANDEX_ENABLED: "${YABOOKS_YANDEX_ENABLED:-1}"

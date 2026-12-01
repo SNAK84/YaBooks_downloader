@@ -768,12 +768,9 @@ class ServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)
             tokenfile=path/"secrets"/"yandex"/"token.txt"
-            source=path/"legacy"
-            (source/"src").mkdir(parents=True)
-            (source/"src"/"downloader.py").touch()
             endpoint="/api/v1/yandex/token"
             token="synthetic-test-secret-012345"
-            with patch.object(yandex,"TOKEN",tokenfile),patch.object(yandex,"SOURCE",source),patch.object(yandex,"enabled",return_value=True):
+            with patch.object(yandex,"TOKEN",tokenfile),patch.object(yandex,"enabled",return_value=True):
                 with TestClient(create_app(path)) as client:
                     self.assertEqual(client.post(endpoint,json={"token":token}).status_code,401)
                     set_password(path/"yabooks.sqlite3",PASSWORD)
@@ -807,6 +804,50 @@ class ServerTests(unittest.TestCase):
                     self.assertFalse(tokenfile.exists())
                     self.assertFalse(yandex.configured())
 
+
+    def test_native_yandex_transport_without_cli(self):
+        import asyncio
+        import httpx
+        from unittest.mock import patch
+        from server import yandex, engine, prepare_epub, prepare_cbz, prepare_audio
+        token = "synthetic-token"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for path, kind, fmt in (("books", "book", "epub"), ("comicbooks", "comicbook", "cbz"), ("audiobooks", "audiobook", "m4b")):
+                calls = []
+                def handle(request):
+                    self.assertEqual(request.url.host, "api.bookmate.yandex.net")
+                    self.assertEqual(request.headers["auth-token"], token)
+                    calls.append(request.url.path)
+                    if request.url.path.endswith("/metadata.json"):
+                        return httpx.Response(200, json={"uris":{"zip":"https://api.bookmate.yandex.net/archive"}})
+                    if request.url.path.endswith("/content/v4") or request.url.path=="/archive":
+                        return httpx.Response(200,content=b"synthetic archive")
+                    return httpx.Response(200,json={kind:{"title":"Title","authors":[{"name":"Author"}],
+                        "can_be_read":True,"series_list":[{"title":"Series","position":2}]}})
+                target=root/(fmt+".fixture")
+                with patch.object(yandex,"read_token",return_value=token),patch.object(engine,"normalize_epub"),patch.object(prepare_epub,"prepare") as epub,patch.object(prepare_cbz,"prepare") as cbz,patch.object(yandex,"export_audio",return_value=0) as audio:
+                    self.assertTrue(yandex.configured())
+                    result=asyncio.run(yandex.export_epub("https://books.yandex.ru/"+path+"/sample123",target,fmt,transport=httpx.MockTransport(handle)))
+                    self.assertEqual(result,0)
+                    self.assertEqual(calls[0],"/api/v5/"+path+"/sample123")
+                    if fmt=="epub":
+                        self.assertEqual(calls[-1],"/api/v5/books/sample123/content/v4")
+                        details=epub.call_args.args[1]
+                    elif fmt=="cbz":
+                        self.assertEqual(calls[-1],"/archive")
+                        details=cbz.call_args.args[1]
+                    else:
+                        details=audio.call_args.args[2]
+                    self.assertEqual(details["authors"],["Author"])
+                    self.assertEqual(details["series_list"],[{"title":"Series","position_label":"2"}])
+            for status, code in ((401,33),(403,34),(302,6),(429,15)):
+                with patch.object(yandex,"read_token",return_value=token):
+                    self.assertEqual(asyncio.run(yandex.export_epub("https://books.yandex.ru/books/sample123",root/"blocked","epub",
+                        transport=httpx.MockTransport(lambda r:httpx.Response(status,headers={"Location":"https://other.example/"})))),code)
+            with patch.object(yandex,"read_token",return_value=token):
+                self.assertEqual(asyncio.run(yandex.export_epub("https://books.yandex.ru/books/sample123",root/"denied","epub",
+                    transport=httpx.MockTransport(lambda r:httpx.Response(200,json={"book":{"title":"Denied","can_be_read":False}})))),3)
 
     def test_yandex_validation_diagnostics(self):
         import zipfile
