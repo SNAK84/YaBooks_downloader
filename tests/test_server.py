@@ -2333,7 +2333,7 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(json.loads(request.content)["variables"]["query"]["query"],"Дозор")
             return httpx.Response(200,json={"data":{"search":{"page":[
                 {"__typename":"TextBook","book":{"uuid":"abc123","name":"Дозор","authors":[{"name":"Автор"}]}},
-                {"__typename":"AudioBook","book":{"uuid":"audio123","name":"Дозор"}},
+                {"__typename":"AudioBook","book":{"uuid":"audio123","name":"Дозор"},"narrators":[{"name":"Чтец"}]},
                 {"__typename":"Series","uuid":"series123","name":"Серия","items":{"total":3}},
                 {"__typename":"TextSerial","book":{"uuid":"serial123","name":"Сериал"},"episodes":{"total":9}},
                 {"__typename":"User","uuid":"private","name":"Не показывать"},
@@ -2341,6 +2341,7 @@ class ServerTests(unittest.TestCase):
             ],"cursor":"next"}}})
         result=yandex_search.search("Дозор",transport=httpx.MockTransport(handler))
         self.assertEqual([x["format"] for x in result["items"]],["epub","audio","series","serial"])
+        self.assertEqual(result["items"][1]["narrators"],"Чтец")
         self.assertEqual(result["items"][2]["parts_count"],3)
         self.assertEqual(result["items"][3]["source_url"],"https://books.yandex.ru/serials/serial123")
         self.assertEqual(result["items"][3]["parts_count"],9)
@@ -2603,7 +2604,7 @@ class ServerTests(unittest.TestCase):
         self.assertIn("'/restart'",restart)
         self.assertIn("actions.insertBefore(restart,actions.lastElementChild)",restart)
         self.assertNotIn("more.append(restart)",restart)
-        self.assertIn("if(['failed','paused'].includes(j.status)&&j.provider==='yandex'&&['m4a','mp3','m4b'].includes(j.format)&&!j.source_job_id)",DASHBOARD)
+        self.assertIn("j.format==='epub'&&isSerial(j.source_url)",DASHBOARD)
 
     def test_resume_transitions_and_elapsed(self):
         from server import queue,storage,resume_cache
@@ -2709,6 +2710,67 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(asyncio.run(yandex.export_epub(url,blocked,"epub",transport=httpx.MockTransport(handler))),49)
             self.assertFalse(blocked.exists())
             self.assertTrue(all("/content/" not in path for path in calls))
+
+    def test_serial_resume_cache_conditional_get(self):
+        import asyncio
+        import io
+        import os
+        import zipfile
+        import httpx
+        from unittest.mock import patch
+        from server import yandex, resume_cache, prepare_serial, progress, queue, storage
+        from server.app import initialize
+        data=io.BytesIO()
+        with zipfile.ZipFile(data,"w") as z:
+            z.writestr("META-INF/container.xml",'<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+            z.writestr("book.opf",'<package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata/><manifest><item id="page" href="page.xhtml" media-type="application/xhtml+xml"/><item id="toc" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest><spine toc="toc"><itemref idref="page"/></spine></package>')
+            z.writestr("page.xhtml",'<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Test</p></body></html>')
+            z.writestr("toc.ncx",'<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap/></ncx>')
+        body=data.getvalue()
+        counts=[]
+        fail_second=True
+        def handler(req):
+            if req.url.path.endswith("/serial123"):
+                return httpx.Response(200,json={"book":{"title":"Synthetic serial","source_type":"serial","episodes_count":2,"can_be_read":True}})
+            if req.url.path.endswith("/episodes"):
+                return httpx.Response(200,json={"episodes":[{"uuid":"episode"+str(i),"source_type":"serial_episode","parent_uuid":"serial123","position":i,"title":"Chapter "+str(i),"can_be_read":True} for i in (1,2)]})
+            i=1 if "/episode1/" in req.url.path else 2
+            etag='W/"synthetic-'+str(i)+'"'
+            counts.append((i,req.headers.get("if-none-match")))
+            if fail_second and i==2:
+                return httpx.Response(503)
+            if req.headers.get("if-none-match")==etag:
+                return httpx.Response(304,headers={"etag":etag})
+            return httpx.Response(200,content=body,headers={"content-type":"application/epub+zip","etag":etag})
+        with tempfile.TemporaryDirectory() as tmp,patch.object(yandex,"read_token",return_value="synthetic"):
+            root=Path(tmp)
+            db=root/"yabooks.sqlite3"
+            initialize(db)
+            (root/"results").mkdir(exist_ok=True)
+            url="https://books.yandex.ru/serials/serial123"
+            job=queue.create(db,url,"Test","epub","yandex")
+            claimed=queue.claim(db,("yandex",))
+            part=storage.work_file(db,claimed)
+            cache_root,attempt=resume_cache.prepare(part)
+            target=attempt/"result.epub"
+            self.assertTrue(resume_cache.eligible(claimed))
+            with patch.dict(os.environ,{resume_cache.ENV:str(cache_root/"chapters")}):
+                self.assertNotEqual(asyncio.run(yandex.export_epub(url,target,"epub",transport=httpx.MockTransport(handler))),0)
+                self.assertFalse(target.exists())
+                queue.transition(db,job["id"],"pause")
+                self.assertEqual(progress.attach(db,queue.get(db,job["id"]))["progress"]["chapters_done"],1)
+                fail_second=False
+                counts.clear()
+                self.assertEqual(asyncio.run(yandex.export_epub(url,target,"epub",transport=httpx.MockTransport(handler))),0)
+                self.assertEqual(counts,[(1,'W/"synthetic-1"'),(2,None)])
+                self.assertTrue(target.is_file())
+                target.unlink()
+                (cache_root/"chapters"/"1.epub").write_bytes(b"bad")
+                counts.clear()
+                self.assertEqual(asyncio.run(yandex.export_epub(url,target,"epub",transport=httpx.MockTransport(handler))),0)
+                self.assertEqual(counts,[(1,None),(2,'W/"synthetic-2"')])
+            self.assertTrue(resume_cache.cleanup_job(db,claimed))
+            self.assertFalse(cache_root.exists())
 
     def test_serial_metadata_read_only(self):
         import httpx

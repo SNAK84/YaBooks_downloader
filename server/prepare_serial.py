@@ -4,12 +4,16 @@ Preserve resource bytes and nested NCX navigation; fail closed on invalid
 packages, protection, unsafe paths and size limits. No network operations.
 """
 import os
+import io
+import warnings
 import shutil
 import tempfile
 import zipfile
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from lxml import etree
+from PIL import Image, ImageOps
+from server.covers import MAX_IMAGE, MAX_PIXELS
 from server import engine, metadata, prepare_epub
 
 OPF, DC = metadata.OPF, metadata.DC
@@ -21,7 +25,27 @@ def fail():
     raise prepare_epub.PreparationError("serial_merge_failed")
 
 
-def merge(episodes, target, details, source_url, check=lambda:None):
+def cover_jpeg(path):
+    """Bounded public raster cover; never interpret SVG or active content."""
+    try:
+        if not 0<Path(path).stat().st_size<=MAX_IMAGE:
+            return None
+        with warnings.catch_warnings():
+            warnings.simplefilter("error",Image.DecompressionBombWarning)
+            with Image.open(path,formats=["JPEG","PNG","WEBP","GIF"]) as image:
+                if not 0<image.width*image.height<=MAX_PIXELS:
+                    return None
+                rgba=ImageOps.exif_transpose(image).convert("RGBA")
+                canvas=Image.new("RGB",rgba.size,"white")
+                canvas.paste(rgba,mask=rgba.getchannel("A"))
+                data=io.BytesIO()
+                canvas.save(data,format="JPEG",quality=95)
+                return data.getvalue() if data.tell()<=MAX_IMAGE else None
+    except (OSError,ValueError,Image.DecompressionBombError,Image.DecompressionBombWarning):
+        return None
+
+
+def merge(episodes, target, details, source_url, check=lambda:None, *, cover=None):
     """Merge ordered (title, Path) pairs, retaining all original text bytes."""
     if not 1<=len(episodes)<=200:
         fail()
@@ -50,7 +74,6 @@ def merge(episodes, target, details, source_url, check=lambda:None):
     expanded=0
     count=0
     rights=set()
-    cover=None
     temp=None
     def add_nav(parent,label,src,level):
         nonlocal depth,nav_count

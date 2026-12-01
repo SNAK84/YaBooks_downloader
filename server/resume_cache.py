@@ -14,7 +14,7 @@ RENDER_ENV="YABOOKS_RENDER_CACHE_DIR"
 
 
 def eligible(job):
-    return job["provider"]=="yandex" and job["format"] in ("mp3","m4a","m4b") and not job.get("source_job_id")
+    return job["provider"]=="yandex" and not job.get("source_job_id") and (job["format"] in ("mp3","m4a","m4b") or (job["format"]=="epub" and urlsplit(job.get("source_url","")).path.startswith("/serials/")))
 
 
 def persistent_job(job):
@@ -182,7 +182,7 @@ def saved_progress(part,rendered=False):
                     or not re.fullmatch(r"[0-9a-f]{64}",meta["sha256"])):
                 continue
             candidates=[]
-            for ext in (".m4a",".mp3"):
+            for ext in (".m4a",".mp3",".epub"):
                 try:
                     st=(chapters/(marker.stem+ext)).lstat()
                     if stat.S_ISREG(st.st_mode) and st.st_size==expected:
@@ -317,7 +317,7 @@ class Cache:
                 previous.unlink()
         return partial
 
-    def commit(self,n,ext,key,temp,size):
+    def commit(self,n,ext,key,temp,size,*,etag=None):
         path,record=self.paths(n,ext)
         actual,sha=digest(temp)
         if actual!=size or actual<=0:
@@ -325,16 +325,19 @@ class Cache:
         with temp.open("rb") as f:
             os.fsync(f.fileno())
         os.replace(temp,path)
-        self.write_record(record,key,size,sha)
+        self.write_record(record,key,size,sha,etag=etag)
         partial_record(temp).unlink(missing_ok=True)
         return path
 
     @staticmethod
-    def write_record(record,key,size,sha):
+    def write_record(record,key,size,sha,*,etag=None):
         marker=record.with_suffix(".tmp")
         marker.unlink(missing_ok=True)
         with marker.open("x",encoding="utf-8") as f:
-            json.dump({"identity":key,"size":size,"sha256":sha},f)
+            data={"identity":key,"size":size,"sha256":sha}
+            if etag is not None:
+                data["etag"]=etag
+            json.dump(data,f)
             f.flush()
             os.fsync(f.fileno())
         os.replace(marker,record)

@@ -105,6 +105,9 @@ def normalize(payload):
         names=[metadata.clean(a.get("name")) for a in authors[:30] if isinstance(a,dict)] if isinstance(authors,list) else []
         item={"title":title,"authors":metadata.clean(", ".join(dict.fromkeys(n for n in names if n)),500),
               "format":fmt,"source_url":source_url}
+        if fmt=="audio" and isinstance(entry.get("narrators"),list):
+            narrators=[metadata.clean(a.get("name")) for a in entry["narrators"][:30] if isinstance(a,dict)]
+            item["narrators"]=metadata.clean(", ".join(dict.fromkeys(n for n in narrators if n)),500)
         counter=entry.get("episodes" if fmt=="serial" else "items" if fmt=="series" else "")
         if isinstance(counter,dict) and type(counter.get("total")) is int and 0<=counter["total"]<=100000:
             item["parts_count"]=counter["total"]

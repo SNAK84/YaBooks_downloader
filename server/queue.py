@@ -115,7 +115,7 @@ def transition(path, job_id, action):
         if row["status"] not in allowed:
             raise HTTPException(409,"Invalid job transition")
         if action=="restart" and not resume_cache.eligible(dict(row)):
-            raise HTTPException(409,"Restart is only available for Yandex audio")
+            raise HTTPException(409,"Restart is only available for resumable Yandex jobs")
         try:
             if action=="restart":
                 db.execute("UPDATE jobs SET status=?,updated_at=?,error='',elapsed_ms=0,restart_pending=1 WHERE id=?",(after,int(time.time()),job_id))

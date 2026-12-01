@@ -33,7 +33,7 @@ EXIT_ERRORS = {
     22:"invalid_cbz",23:"comic_export_unavailable",24:"comic_export_host_not_allowed",
     25:"audio_export_unavailable",26:"audio_incomplete",27:"audio_processing_failed",28:"audio_invalid_input",29:"audio_duration_mismatch",30:"audio_size_limit",
     31:"audio_access_denied",32:"audio_availability_unknown",33:"yandex_auth_required",34:"yandex_forbidden",35:"yandex_book_not_found",
-    48:"serial_export_not_supported",49:"serial_episode_denied",50:"serial_incomplete",51:"serial_episodes_unavailable",52:"serial_episode_invalid",53:"serial_merge_failed",
+    54:"serial_cache_unavailable",48:"serial_export_not_supported",49:"serial_episode_denied",50:"serial_incomplete",51:"serial_episodes_unavailable",52:"serial_episode_invalid",53:"serial_merge_failed",
     36:"audio_stream_only",37:"audio_file_origin_unsupported",38:"audio_offline_unavailable",39:"audio_file_incomplete",40:"non_public_address",41:"dns_failed",42:"tls_failed",43:"audio_disk_space",44:"audio_chapter_limit",45:"audio_output_limit",46:"audio_source_limit",47:"audio_cache_unavailable",
 }
 VALIDATION_EXIT = {value:code for code,value in EXIT_ERRORS.items()}
@@ -429,8 +429,9 @@ def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off",lim
     if not accepts_format(url,mode):
         raise AdapterError("yandex_invalid_reference")
     is_audio=kind=="audio"
+    is_serial=urlsplit(url).path.startswith("/serials/")
     persistent=None
-    if is_audio:
+    if is_audio or is_serial:
         try:
             persistent,attempt=resume_cache.prepare(target)
         except (ValueError,OSError):
@@ -439,7 +440,7 @@ def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off",lim
             except ValueError:
                 pass
             else:
-                raise AdapterError("audio_cache_unavailable") from None
+                raise AdapterError("audio_cache_unavailable" if is_audio else "serial_cache_unavailable") from None
     context=nullcontext(str(attempt)) if persistent is not None else tempfile.TemporaryDirectory(prefix=".yandex-",dir=target.parent)
     with context as temp:
         out=Path(temp)/("result."+("zip" if mode in ("m4a","mp3") else mode))
@@ -449,7 +450,8 @@ def fetch(url, target, check, mode=None, quality="max", bitrate=0, vbr="off",lim
         env.pop(resume_cache.RENDER_ENV,None)
         if persistent is not None:
             env[resume_cache.ENV]=str(persistent/"chapters")
-            env[resume_cache.RENDER_ENV]=str(resume_cache.private_dir(persistent/"rendered",True))
+            if is_audio:
+                env[resume_cache.RENDER_ENV]=str(resume_cache.private_dir(persistent/"rendered",True))
         proc=subprocess.Popen([sys.executable,"-m","server.yandex",url,str(out),mode,quality,str(bitrate),vbr],start_new_session=True,
                               stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL,env=env)
@@ -671,8 +673,14 @@ async def export_epub(url, target, mode=None, report=progress.noop, quality="max
         await client.close()
 
 
+def serial_etag(value):
+    # Weak validators are valid for conditional GET, never for byte-range resume.
+    return value if isinstance(value,str) and len(value)<=256 and re.fullmatch(r'(?:W/)?"[!#-~]*"',value) else None
+
+
 async def export_serial(client,book,details,uid,target,report,token,*,transport=None):
     """Only for an explicitly authorized export job. Recheck all episodes."""
+    import zipfile
     from server import engine, prepare_serial
     report("chapters")
     episodes=await asyncio.to_thread(inspect_serial_episodes,uid,book.get("episodes_count"),token,transport)
@@ -681,15 +689,45 @@ async def export_serial(client,book,details,uid,target,report,token,*,transport=
     if any(item.get("can_be_read") is not True for item in episodes):
         return VALIDATION_EXIT["serial_episode_denied"]
     total=0
+    reused=0
     started=time.monotonic()
+    cache_dir=os.environ.get(resume_cache.ENV)
+    try:
+        cache=resume_cache.Cache(cache_dir) if cache_dir else None
+        if cache:
+            cache.record_total(len(episodes))
+    except (OSError,ValueError):
+        return VALIDATION_EXIT["serial_cache_unavailable"]
     with tempfile.TemporaryDirectory(prefix=".serial-episodes-",dir=target.parent) as tmp:
         files=[]
         for index,item in enumerate(episodes):
             if index:
                 await asyncio.sleep(1)
-            part=Path(tmp)/f"{index+1:03d}.epub"
-            report("downloading",chapters_done=index,chapters_total=len(episodes),chapter=index+1,bytes_done=total)
-            async with client.client.stream("GET",API_ROOT+"books/"+item["uuid"]+"/content/v4",follow_redirects=False) as response:
+            n=index+1
+            url=API_ROOT+"books/"+item["uuid"]+"/content/v4"
+            key=resume_cache.legacy_identity("serial:"+uid,"epub-v1",token,n,item["title"],url)
+            hit=None
+            etag=None
+            if cache:
+                hit=cache.get(n,".epub",key)
+                if hit:
+                    try:
+                        etag=serial_etag(resume_cache.read_record(cache.paths(n,".epub")[1]).get("etag"))
+                    except (OSError,ValueError,TypeError):
+                        etag=None
+            headers={"If-None-Match":etag} if hit and etag else {}
+            report("downloading",chapters_done=index,chapters_total=len(episodes),chapter=n,bytes_done=total,reused_chapters=reused)
+            async with client.client.stream("GET",url,headers=headers,follow_redirects=False) as response:
+                if response.status_code==304 and hit and etag:
+                    part,done=hit
+                    if total+done>MAX_BYTES:
+                        return 13
+                    engine.validate(part,"epub",lambda:None,repair_mimetype=True)
+                    total+=done
+                    reused+=1
+                    files.append((item["title"],part))
+                    report("downloading",chapters_done=n,chapters_total=len(episodes),bytes_done=total,reused_chapters=reused)
+                    continue
                 if 300<=response.status_code<400:
                     return 6
                 response.raise_for_status()
@@ -698,6 +736,11 @@ async def export_serial(client,book,details,uid,target,report,token,*,transport=
                 length=response.headers.get("content-length","")
                 expected=int(length) if length.isdigit() and len(length)<12 and not response.headers.get("content-encoding") else 0
                 done=0
+                validator=serial_etag(response.headers.get("etag"))
+                try:
+                    part=cache.begin(n,".epub") if cache else Path(tmp)/f"{n:03d}.epub"
+                except (OSError,ValueError):
+                    return VALIDATION_EXIT["serial_cache_unavailable"]
                 with part.open("xb") as out:
                     async for chunk in response.aiter_bytes(65536):
                         done+=len(chunk)
@@ -705,15 +748,35 @@ async def export_serial(client,book,details,uid,target,report,token,*,transport=
                             return 13
                         out.write(chunk)
                         report("downloading",force=False,chapters_done=index,chapters_total=len(episodes),chapter=index+1,
-                               bytes_done=total+done,file_bytes=done,file_total=expected,rate=int((total+done)/max(.001,time.monotonic()-started)))
+                               bytes_done=total+done,file_bytes=done,file_total=expected,reused_chapters=reused,rate=int((total+done)/max(.001,time.monotonic()-started)))
                 if not done or (expected and done!=expected):
                     return VALIDATION_EXIT["serial_episode_invalid"]
             engine.validate(part,"epub",lambda:None,repair_mimetype=True)
+            with zipfile.ZipFile(part) as archive:
+                if any(name.lower() in prepare_serial.PROTECTED for name in archive.namelist()):
+                    return VALIDATION_EXIT["encrypted_epub_unsupported"]
+            if cache:
+                try:
+                    part=cache.commit(n,".epub",key,part,done,etag=validator)
+                except (OSError,ValueError):
+                    return VALIDATION_EXIT["serial_cache_unavailable"]
             total+=done
             files.append((item["title"],part))
-            report("downloading",chapters_done=index+1,chapters_total=len(episodes),bytes_done=total)
-        report("packaging",chapters_done=len(episodes),chapters_total=len(episodes),bytes_done=total)
-        prepare_serial.merge(files,target,details,"https://books.yandex.ru/serials/"+uid)
+            report("downloading",chapters_done=n,chapters_total=len(episodes),bytes_done=total,reused_chapters=reused)
+        cover=None
+        cover_url=details.get("cover_url")
+        if isinstance(cover_url,str):
+            report("cover",chapters_done=len(episodes),chapters_total=len(episodes),bytes_done=total)
+            try:
+                from server.covers import MAX_IMAGE
+                cover_path=Path(tmp)/"series-cover"
+                # Public HTTPS image, bounded, DNS-pinned, never send account token.
+                await asyncio.to_thread(fetch_audio_file,cover_url,cover_path,None,MAX_IMAGE)
+                cover=prepare_serial.cover_jpeg(cover_path)
+            except (AdapterError,engine.ProviderError,OSError,ValueError):
+                pass
+        report("packaging",chapters_done=len(episodes),chapters_total=len(episodes),bytes_done=total,reused_chapters=reused)
+        prepare_serial.merge(files,target,details,"https://books.yandex.ru/serials/"+uid,cover=cover)
     return 0
 
 
