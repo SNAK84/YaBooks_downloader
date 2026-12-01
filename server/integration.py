@@ -3,7 +3,7 @@ import hashlib
 import hmac
 import os
 import secrets
-import shutil
+import stat
 import sqlite3
 import tempfile
 import time
@@ -78,9 +78,10 @@ def audio_export_dir(db_path):
 
 def export_local(path, job_id):
     job=queue.get(path,job_id)
+    settings=storage.load(path)
     if job["format"] in audio_export.FORMATS:
-        return audio_export.export(path,job,audio_export_dir(path))
-    return export(path,job_id,export_dir(path))
+        return audio_export.export(path,job,audio_export_dir(path),settings.export_audio_layout)
+    return export(path,job_id,export_dir(path),layout=settings.export_layout)
 
 
 def export_status(path, job_id):
@@ -89,7 +90,7 @@ def export_status(path, job_id):
     return {"exported":bool(row),"filename":row[0] if row else None,"exported_at":row[1] if row else None}
 
 
-def export(path, job_id, dest):
+def export(path, job_id, dest, layout="flat", *, legacy_name=False):
     if dest is None:
         raise HTTPException(409,"Export disabled")
     job=queue.get(path,job_id)
@@ -97,32 +98,68 @@ def export(path, job_id, dest):
         raise HTTPException(409,"Completed EPUB required")
     if not dest.is_dir() or dest.is_symlink():
         raise HTTPException(503,"Export directory unavailable")
-    source=storage.result_file(path,job)
-    name=metadata.attachment_name(job)
-    filename=name[:-5]+" ["+job["id"]+"].epub"
     temp=None
     try:
-        with closing(sqlite3.connect(path,timeout=5)) as db, db:
+        # Keep the existing handoff ledger, including consumed files.
+        with closing(sqlite3.connect(path,timeout=5)) as db:
+            row=db.execute("SELECT filename,exported_at FROM exports WHERE job_id=?",(job_id,)).fetchone()
+            if row:
+                return {"exported":True,"filename":row[0],"exported_at":row[1],"already_exported":True}
+        source=storage.result_file(path,job)
+        if layout=="flat":
+            name=metadata.attachment_name(job)
+            filename=name[:-5]+" ["+job["id"]+"].epub" if legacy_name else name
+            parts=(filename,)
+        else:
+            folders=audio_export.relative_parts(job,layout)
+            parts=(*folders,folders[-1]+".epub")
+        parent=audio_export.parent_directory(dest,parts[:-1])
+        final=parent/parts[-1]
+        if final.exists() or final.is_symlink():
+            raise FileExistsError()
+        # Copy into a hidden file on the destination filesystem, not a hardlink.
+        fd=os.open(source,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,"rb") as src:
+            before=os.fstat(src.fileno())
+            if not stat.S_ISREG(before.st_mode) or not 0<before.st_size==job["size_bytes"]:
+                raise HTTPException(409,"Result missing or changed")
+            with tempfile.NamedTemporaryFile(dir=parent,prefix=".yabooks-",suffix=".part",delete=False) as out:
+                temp=Path(out.name)
+                count=0
+                while chunk:=src.read(1024*1024):
+                    count+=len(chunk)
+                    if count>before.st_size:
+                        raise HTTPException(409,"Result changed during export")
+                    out.write(chunk)
+                if count!=before.st_size:
+                    raise HTTPException(409,"Result changed during export")
+                out.flush()
+                os.fchmod(out.fileno(),0o660)
+                os.fsync(out.fileno())
+            after=os.fstat(src.fileno())
+            if (before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=(after.st_size,after.st_mtime_ns,after.st_ctime_ns):
+                raise HTTPException(409,"Result changed during export")
+        with closing(sqlite3.connect(path,timeout=5)) as db,db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT filename,exported_at FROM exports WHERE job_id=?",(job_id,)).fetchone()
             if row:
                 return {"exported":True,"filename":row[0],"exported_at":row[1],"already_exported":True}
-            if not source.is_file() or source.is_symlink() or source.stat().st_size!=job["size_bytes"]:
+            current=db.execute("SELECT status,size_bytes,format FROM jobs WHERE id=?",(job_id,)).fetchone()
+            if current!=("completed",job["size_bytes"],"epub"):
                 raise HTTPException(409,"Result missing or changed")
-            with source.open("rb") as src, tempfile.NamedTemporaryFile(dir=dest,prefix=".yabooks-",suffix=".part",delete=False) as out:
-                temp=Path(out.name)
-                shutil.copyfileobj(src,out,1024*1024)
-                out.flush()
-                os.fchmod(out.fileno(),0o660)
-                os.fsync(out.fileno())
-            # Publish a complete file without replacing any existing destination.
-            os.link(temp,dest/filename)
+            current_file=source.lstat()
+            if (current_file.st_dev,current_file.st_ino,current_file.st_mtime_ns,current_file.st_ctime_ns)!=(before.st_dev,before.st_ino,before.st_mtime_ns,before.st_ctime_ns):
+                raise HTTPException(409,"Result missing or changed")
+            if any(p.is_symlink() for p in (dest,*final.parents)):
+                raise HTTPException(409,"Export directory conflict")
+            audio_export.publish_noreplace(temp,final)
             now=int(time.time())
+            filename="/".join(parts)
             db.execute("INSERT INTO exports VALUES (?,?,?)",(job_id,filename,now))
             return {"exported":True,"filename":filename,"exported_at":now,"already_exported":False}
     except FileExistsError:
         raise HTTPException(409,"Export destination already exists") from None
-    except OSError:
+    except (OSError,storage.StorageError):
         raise HTTPException(503,"Export filesystem error") from None
     finally:
         if temp is not None:

@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 from contextlib import closing
 from pathlib import Path, PurePosixPath
+from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 ROOT=Path("/storage")
@@ -70,6 +71,8 @@ class StorageSettings(BaseModel):
     comics:str=Field(default="/data/results",min_length=1,max_length=512)
     export:str=Field(default="",max_length=512)
     export_audio:str=Field(default="",max_length=512)
+    export_layout:Literal["flat","author_book","author_series_book"]="flat"
+    export_audio_layout:Literal["flat","author_book","author_series_book"]="author_series_book"
 
     @model_validator(mode="after")
     def check_paths(self):

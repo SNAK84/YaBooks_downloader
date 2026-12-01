@@ -1,4 +1,4 @@
-"""Copy completed, authorized local audio artifacts into a BookOrbit library."""
+"""Copy completed, authorized local audio artifacts into a selected library."""
 import ctypes
 import os
 import re
@@ -29,16 +29,20 @@ def component(value, fallback):
     return name
 
 
-def relative_parts(job):
+def relative_parts(job, layout="author_series_book"):
+    if layout not in ("flat","author_book","author_series_book"):
+        raise ValueError("Invalid export layout")
     author = component(job.get("authors"), "Неизвестный автор")
     series = component(job.get("series"), "")
     title = component(job.get("book_title") or job.get("title"), "Без названия")
     index = metadata.clean(job.get("series_index"), 20)
-    if series and re.fullmatch(r"[0-9]{1,6}(?:[.,][0-9]{1,4})?", index):
+    if layout == "author_series_book" and series and re.fullmatch(r"[0-9]{1,6}(?:[.,][0-9]{1,4})?", index):
         index = index.replace(",", ".")
         whole, dot, fraction = index.partition(".")
         title = component(whole.zfill(2)+dot+fraction+". "+title, "Без названия")
-    return (author, series, title) if series else (author, title)
+    if layout == "flat":
+        return (title,)
+    return (author, series, title) if layout == "author_series_book" and series else (author, title)
 
 
 def parent_directory(root, parts):
@@ -112,7 +116,7 @@ def stage_audio(src, stage, fmt, size):
                 copy_member(member, stage/info.filename, info.file_size)
 
 
-def publish_directory(stage, final):
+def publish_noreplace(stage, final):
     # Linux renameat2: unlike os.rename, cannot replace even an empty directory.
     try:
         rename = ctypes.CDLL(None, use_errno=True).renameat2
@@ -126,7 +130,7 @@ def publish_directory(stage, final):
         raise OSError(err, os.strerror(err))
 
 
-def export(path, job, dest):
+def export(path, job, dest, layout="author_series_book"):
     if job["status"] != "completed" or job["format"] not in FORMATS:
         raise HTTPException(409, "Completed audiobook required")
     if dest is None:
@@ -141,7 +145,7 @@ def export(path, job, dest):
             if row:
                 return {"exported": True, "filename": row[0], "exported_at": row[1], "already_exported": True}
         source = storage.result_file(path, job)
-        parts = relative_parts(job)
+        parts = relative_parts(job, layout)
         parent = parent_directory(dest, parts[:-1])
         final = parent/parts[-1]
         if final.exists() or final.is_symlink():
@@ -174,7 +178,7 @@ def export(path, job, dest):
             # Refuse a destination replaced during staging (trusted mounted roots).
             if any(p.is_symlink() for p in (dest, *final.parents) if p != dest.parent):
                 raise HTTPException(409, "Export directory conflict")
-            publish_directory(stage, final)
+            publish_noreplace(stage, final)
             now = int(time.time())
             filename = "/".join(parts)
             db.execute("INSERT INTO exports VALUES (?,?,?)", (jid, filename, now))
