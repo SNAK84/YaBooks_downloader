@@ -18,6 +18,57 @@ class ServerTests(unittest.TestCase):
         worker.start()
         self.addCleanup(worker.stop)
 
+    def test_shared_workspace_and_admin_account_management(self):
+        from unittest.mock import patch
+        from server import auth, yandex
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            db=root/"yabooks.sqlite3"
+            app=create_app(root)
+            with TestClient(app) as admin:
+                set_password(db,PASSWORD)
+                self.assertEqual(admin.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD}).status_code,200)
+                user_data=admin.post("/api/v1/users",json={"username":"alice","password":PASSWORD})
+                self.assertEqual(user_data.status_code,201,user_data.text)
+                alice=user_data.json()
+                uid=alice["id"]
+                self.assertNotIn("verifier",str(admin.get("/api/v1/users").json()))
+                self.assertEqual(admin.post("/api/v1/users",json={"username":"ALICE","password":PASSWORD}).status_code,409)
+                self.assertEqual(admin.post("/api/v1/users",json={"username":"admin","password":PASSWORD}).status_code,422)
+                payload={"source_url":"https://example.org/shared.epub","format":"epub","provider":"direct","title":"Shared"}
+                job=admin.post("/api/v1/downloads",json=payload).json()
+                with TestClient(app) as user:
+                    self.assertEqual(user.post("/api/v1/auth/login",json={"username":"alice","password":PASSWORD}).status_code,200)
+                    self.assertEqual(user.get("/api/v1/auth/me").json()["role"],"user")
+                    self.assertIn('id="pagetitle">Добавить книги',user.get("/").text)
+                    self.assertEqual(user.get("/api/v1/users").status_code,403)
+                    self.assertEqual(user.post("/api/v1/users",json={"username":"bob","password":PASSWORD}).status_code,403)
+                    self.assertEqual(user.get("/users").status_code,403)
+                    self.assertEqual(user.post("/api/v1/users/"+uid+"/block",json={}).status_code,403)
+                    for path in ("/api/v1/settings/storage","/api/v1/settings/catalogs","/api/v1/yandex/status","/api/v1/settings/integration"):
+                        self.assertEqual(user.get(path).status_code,200)
+                    self.assertEqual(user.get("/api/v1/downloads").json()["items"][0]["id"],job["id"])
+                    self.assertEqual(user.post("/api/v1/downloads",json=payload).status_code,409)
+                    self.assertEqual(user.post("/api/v1/downloads/"+job["id"]+"/pause",json={}).status_code,200)
+                    self.assertEqual(admin.get("/api/v1/downloads/"+job["id"]).json()["status"],"paused")
+                    other=user.post("/api/v1/downloads",json={**payload,"source_url":"https://example.org/second.epub"}).json()
+                    self.assertEqual(admin.get("/api/v1/downloads/"+other["id"]).status_code,200)
+                    self.assertEqual(admin.post("/api/v1/users/"+uid+"/block",json={}).status_code,200)
+                    self.assertEqual(user.get("/api/v1/downloads").status_code,401)
+                    self.assertEqual(admin.get("/api/v1/downloads").json()["total"],2)
+                    self.assertEqual(admin.post("/api/v1/users/"+uid+"/unblock",json={}).status_code,200)
+                    self.assertEqual(user.post("/api/v1/auth/login",json={"username":"alice","password":PASSWORD}).status_code,200)
+                    self.assertEqual(admin.post("/api/v1/users/"+uid+"/password",json={"password":PASSWORD+"new"}).status_code,200)
+                    self.assertEqual(user.get("/api/v1/auth/me").status_code,401)
+                    self.assertEqual(user.post("/api/v1/auth/login",json={"username":"alice","password":PASSWORD+"new"}).status_code,200)
+                    self.assertEqual(admin.post("/api/v1/users/"+uid+"/revoke",json={}).status_code,200)
+                    self.assertEqual(user.get("/api/v1/auth/me").status_code,401)
+                    self.assertEqual(user.post("/api/v1/auth/login",json={"username":"alice","password":PASSWORD+"new"}).status_code,200)
+                    self.assertEqual(admin.post("/api/v1/users/"+uid+"/delete",json={"confirm":True}).status_code,200)
+                    self.assertEqual(user.get("/api/v1/auth/me").status_code,401)
+                    self.assertEqual(admin.get("/api/v1/downloads").json()["total"],2)
+                    self.assertEqual(admin.get("/api/v1/auth/me").json()["role"],"admin")
+
     def test_auth_and_logout(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -1394,7 +1445,7 @@ class ServerTests(unittest.TestCase):
                 conn.execute("ALTER TABLE jobs DROP COLUMN audio_vbr")
                 conn.execute("PRAGMA user_version=7")
             initialize(db)
-            self.assertEqual(SCHEMA_VERSION,13)
+            self.assertEqual(SCHEMA_VERSION,14)
             self.assertEqual(queue.get(db,old["id"])["audio_bitrate"],96)
             self.assertEqual(queue.get(db,old["id"])["audio_vbr"],"off")
             data={"source_url":"https://books.yandex.ru/audiobooks/sample123","format":"m4a","provider":"yandex","audio_vbr":"high"}

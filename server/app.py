@@ -11,14 +11,15 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from server import auth, queue, engine, opds, metadata, covers, profiles, integration, yandex, yandex_oauth, audio_limits, storage
 from server.dashboard import DASHBOARD
+from server.user_ui import USERS_ADMIN
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.26"
-SCHEMA_VERSION = 13
+VERSION = "2.0.0-alpha.27"
+SCHEMA_VERSION = 14
 LOG = logging.getLogger(__name__)
 
 
@@ -38,7 +39,7 @@ def initialize(path: Path) -> None:
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, SCHEMA_VERSION):
+        if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, SCHEMA_VERSION):
             raise RuntimeError("Unsupported database schema")
         db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", ("instance_id", str(uuid4())))
@@ -47,7 +48,7 @@ def initialize(path: Path) -> None:
         opds.seed_catalogs(db)
         profiles.seed(db)
         integration.migrate(db)
-        db.execute("PRAGMA user_version = 13")
+        db.execute("PRAGMA user_version = 14")
 
 
 def readiness(path: Path) -> bool:
@@ -269,7 +270,7 @@ body:has(.workspace)>small{font-size:12px}
  .workspace .profilecard summary{overflow-wrap:anywhere}.workspace .profilecard summary strong{margin-right:12px}.workspace .profilecard summary small{display:block;margin-left:17px;margin-top:3px;opacity:.75}.workspace .profilecard .widefield{grid-column:1/-1}.workspace .profilecard .fieldgrid{margin-top:10px}.workspace .profilecard input:not([type=checkbox]){display:block;width:100%;margin-top:5px}.workspace .subtle{font-size:.85rem;color:var(--accent);border:0;background:transparent}
 @media(max-width:740px){.workspace .layout{display:block}.workspace nav .navlabel{display:none}.workspace nav button{flex:1 1 135px}.workspace #jobs .jobcard{grid-template-columns:64px minmax(0,1fr);gap:10px;padding:10px}.workspace .jobart{width:64px;height:86px}.workspace .inputrow button{width:100%}.workspace .stats{gap:5px}.workspace .stat{padding:8px}}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.26 · AUTH-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.27 · AUTH-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -315,8 +316,16 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         return response
 
     def require(request):
-        if not auth.valid(db_path, request.cookies.get(COOKIE)):
+        principal=auth.valid(db_path, request.cookies.get(COOKIE))
+        if not principal:
             raise HTTPException(401, "Authentication required")
+        return principal
+
+    def require_admin(request):
+        principal=require(request)
+        if principal["role"]!="admin":
+            raise HTTPException(403,"Administrator required")
+        return principal
 
     def require_json(request):
         if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
@@ -346,15 +355,14 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
         implicit_flow.cancel(request.cookies.get(COOKIE) or "")
         callback_flow.cancel(request.cookies.get(COOKIE) or "")
         auth.revoke(db_path, request.cookies.get(COOKIE))
-        response = JSONResponse({"username": "admin"})
+        response = JSONResponse({"username": credentials.username})
         response.set_cookie(COOKIE, token, max_age=auth.SESSION_SECONDS, httponly=True,
                             secure=secure, samesite="strict", path="/")
         return response
 
     @app.get("/api/v1/auth/me")
     def me(request: Request):
-        require(request)
-        return {"username": "admin"}
+        return require(request)
 
     @app.post("/api/v1/auth/logout")
     def logout(request: Request):
@@ -902,6 +910,62 @@ history.replaceState(null,'',location.pathname);
             return opds.browse(catalog,q.strip(),token=page_token)
         except engine.ProviderError as exc:
             raise HTTPException(502,str(exc)) from None
+
+    async def user_body(request):
+        data=bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data)>8192:
+                raise HTTPException(413,"Request too large")
+        body=json.loads(data)
+        if not isinstance(body,dict):
+            raise ValueError("invalid_fields")
+        return body
+
+    @app.get("/api/v1/users")
+    def users(request: Request):
+        require_admin(request)
+        return {"items":auth.user_list(db_path)}
+
+    @app.post("/api/v1/users",status_code=201)
+    async def create_user(request: Request):
+        require_admin(request)
+        require_json(request)
+        try:
+            body=await user_body(request)
+            if set(body)!={"username","password"}:
+                raise ValueError("invalid_fields")
+            from starlette.concurrency import run_in_threadpool
+            return await run_in_threadpool(auth.user_create,db_path,body["username"],body["password"])
+        except (ValueError,UnicodeError) as exc:
+            detail=str(exc) if str(exc) in ("invalid_username","invalid_password","username_exists","invalid_fields") else "invalid_fields"
+            raise HTTPException(409 if detail=="username_exists" else 422,detail) from None
+
+    @app.post("/api/v1/users/{uid}/{action}")
+    async def change_user(request: Request,uid: str,action: Literal["password","block","unblock","revoke","delete"]):
+        require_admin(request)
+        require_json(request)
+        try:
+            body=await user_body(request)
+            expected={"password"} if action=="password" else {"confirm"} if action=="delete" else set()
+            if set(body)!=expected or (action=="delete" and body["confirm"] is not True):
+                raise ValueError("invalid_fields")
+            from starlette.concurrency import run_in_threadpool
+            return await run_in_threadpool(auth.user_change,db_path,uid,action,body.get("password"))
+        except LookupError:
+            raise HTTPException(404,"user_not_found") from None
+        except (ValueError,UnicodeError) as exc:
+            detail=str(exc) if str(exc) in ("invalid_password","invalid_fields") else "invalid_fields"
+            raise HTTPException(422,detail) from None
+
+    @app.get("/users",include_in_schema=False)
+    def users_page(request: Request):
+        principal=auth.valid(db_path,request.cookies.get(COOKIE))
+        if not principal:
+            return RedirectResponse("/login",status_code=303)
+        if principal["role"]!="admin":
+            raise HTTPException(403,"Administrator required")
+        return page(USERS_ADMIN)
 
     @app.get("/login", include_in_schema=False)
     def login_page(request: Request):
