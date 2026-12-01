@@ -812,6 +812,66 @@ class ServerTests(unittest.TestCase):
                 self.assertIn('id="profile"',client.get("/").text)
 
 
+    def test_bookorbit_audio_export(self):
+        import zipfile
+        from unittest.mock import patch
+        from server import integration, queue, storage
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            mounted=root/"mounted"
+            mounted.mkdir()
+            with patch.object(storage,"ROOT",mounted), TestClient(create_app(root)) as client:
+                db=root/"yabooks.sqlite3"
+                set_password(db,PASSWORD)
+                client.post("/api/v1/auth/login",json={"username":"admin","password":PASSWORD})
+                settings="/api/v1/settings/storage"
+                self.assertEqual(client.get(settings).json()["settings"]["export_audio"],"")
+                self.assertEqual(client.post(settings,json={"export_audio":"/storage/library","export":"/storage/library"}).status_code,422)
+                self.assertEqual(client.post(settings,json={"export_audio":"/bookorbit-drop"}).status_code,422)
+                self.assertEqual(client.post(settings,json={"export_audio":"/storage/library"}).status_code,200)
+                self.assertTrue(client.get("/api/v1/settings/integration").json()["audio_export_enabled"])
+                self.assertEqual(client.get(settings+"/browse",params={"path":"/","role":"export_audio"}).json()["items"][0]["path"],"/storage")
+                def completed(fmt,title,entries=None):
+                    j=queue.create(db,"https://example.org/"+title,title,fmt)
+                    queue.claim(db,("pending",))
+                    src=root/"results"/(j["id"]+(".zip" if fmt!="m4b" else ".m4b"))
+                    if entries is not None:
+                        with zipfile.ZipFile(src,"w") as z:
+                            for name,data in entries:
+                                z.writestr(name,data)
+                    else:
+                        src.write_bytes(b"completed M4B fixture")
+                    queue.finish(db,j["id"],"completed",src.stat().st_size,metadata={"book_title":title,"authors":"Автор","series":"Серия","series_index":"1"})
+                    return j,src
+                for fmt in ("m4a","mp3","m4b"):
+                    entries=None if fmt=="m4b" else [("01."+fmt,b"first"),("02."+fmt,b"second"),("cover.jpg",b"cover"),("metadata.json",b"{}")]
+                    job,src=completed(fmt,"Книга "+fmt,entries)
+                    url="/api/v1/exports/"+job["id"]
+                    result=client.post(url,json={})
+                    self.assertEqual(result.status_code,200,result.text)
+                    self.assertEqual(result.json()["filename"],"Автор/Серия/01. Книга "+fmt)
+                    folder=mounted/"library"/result.json()["filename"]
+                    self.assertEqual((folder/("01."+fmt)).read_bytes(),b"completed M4B fixture" if fmt=="m4b" else b"first")
+                    if entries:
+                        self.assertEqual((folder/("02."+fmt)).read_bytes(),b"second")
+                        self.assertEqual((folder/"cover.jpg").read_bytes(),b"cover")
+                        self.assertFalse((folder/"metadata.json").exists())
+                    self.assertTrue(src.exists())
+                    self.assertTrue(client.post(url,json={}).json()["already_exported"])
+                bad,src=completed("mp3","Bad",[("../escape.mp3",b"bad"),("01.mp3",b"ok")])
+                self.assertEqual(client.post("/api/v1/exports/"+bad["id"],json={}).status_code,409)
+                self.assertFalse((mounted/"library"/"Автор"/"Серия"/"01. Bad").exists())
+                self.assertFalse(list(mounted.rglob(".yabooks-*")))
+                conflict,src=completed("mp3","Conflict",[("01.mp3",b"new")])
+                existing=mounted/"library"/"Автор"/"Серия"/"01. Conflict"
+                existing.mkdir()
+                self.assertEqual(client.post("/api/v1/exports/"+conflict["id"],json={}).status_code,409)
+                self.assertEqual(list(existing.iterdir()),[])
+                key=client.post("/api/v1/settings/integration/key",json={}).json()["key"]
+                client.cookies.clear()
+                self.assertEqual(client.post("/api/v1/integration/jobs/"+conflict["id"]+"/export",headers={"Authorization":"Bearer "+key},json={}).status_code,404)
+                self.assertEqual(client.post("/api/v1/exports/"+conflict["id"],json={}).status_code,401)
+
     def test_integration_key_scope_and_export(self):
         from server import integration, queue
         from unittest.mock import patch
@@ -2028,7 +2088,7 @@ class ServerTests(unittest.TestCase):
         from server.dashboard import DASHBOARD
         html=DASHBOARD.split("<script>")[0]
         self.assertIn('<dialog id="folderdialog"',html)
-        for role in ("work","books","audio","comics","export"):
+        for role in ("work","books","audio","comics","export","export_audio"):
             self.assertIn('data-folder-role="'+role+'"',html)
         self.assertIn('id="folderchoose"',html)
 

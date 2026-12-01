@@ -10,7 +10,9 @@ from pydantic import BaseModel, Field, model_validator
 
 ROOT=Path("/storage")
 EXPORT_ROOT=Path("/bookorbit-drop")
-FIELDS=("work","books","audio","comics","export")
+RESULT_FIELDS=("work","books","audio","comics")
+EXPORT_FIELDS=("export","export_audio")
+FIELDS=RESULT_FIELDS+EXPORT_FIELDS
 
 
 class StorageError(Exception):
@@ -23,12 +25,13 @@ class StorageSettings(BaseModel):
     audio:str=Field(default="/data/results",min_length=1,max_length=512)
     comics:str=Field(default="/data/results",min_length=1,max_length=512)
     export:str=Field(default="",max_length=512)
+    export_audio:str=Field(default="",max_length=512)
 
     @model_validator(mode="after")
     def check_paths(self):
         for key in FIELDS:
             value=getattr(self,key)
-            if key=="export" and not value:
+            if key in EXPORT_FIELDS and not value:
                 continue
             if (not value.startswith("/") or value!=str(PurePosixPath(value))
                     or ".." in PurePosixPath(value).parts or "\\" in value
@@ -36,14 +39,18 @@ class StorageSettings(BaseModel):
                 raise ValueError("Invalid directory")
             if value not in ("/data/results","/data/work","/bookorbit-drop","/storage") and not value.startswith("/storage/"):
                 raise ValueError("Directory outside permitted roots")
-            if (key!="export" and value=="/bookorbit-drop") or (key=="export" and value in ("/data/results","/data/work")):
+            if (key!="export" and value=="/bookorbit-drop") or (key in EXPORT_FIELDS and value in ("/data/results","/data/work")):
                 raise ValueError("Invalid directory purpose")
-        if self.export:
-            dest=PurePosixPath(self.export)
-            for key in FIELDS[:-1]:
+        for role in EXPORT_FIELDS:
+            if not getattr(self,role):
+                continue
+            dest=PurePosixPath(getattr(self,role))
+            for key in FIELDS:
+                if key==role or not getattr(self,key):
+                    continue
                 other=PurePosixPath(getattr(self,key))
                 if dest==other or dest in other.parents or other in dest.parents:
-                    raise ValueError("Export must be separate from downloads and results")
+                    raise ValueError("Export must be separate from downloads, results and other exports")
         return self
 
     def result_for(self,fmt):
@@ -143,7 +150,7 @@ def browser_path(value, role):
     allowed=value=="/storage" or value.startswith("/storage/")
     if role=="export":
         allowed=allowed or value=="/bookorbit-drop"
-    else:
+    elif role in RESULT_FIELDS:
         allowed=allowed or value in ("/data/results","/data/work")
     if not allowed or any(part.startswith(".") for part in PurePosixPath(value).parts[1:]):
         raise StorageError("storage_invalid_path")
@@ -165,7 +172,7 @@ def folder_item(db_path,value):
 def browse(db_path,value,role):
     value=browser_path(value,role)
     if value=="/":
-        roots=["/storage"]+(["/bookorbit-drop"] if role=="export" else ["/data/results","/data/work"])
+        roots=["/storage"]+(["/bookorbit-drop"] if role=="export" else ["/data/results","/data/work"] if role in RESULT_FIELDS else [])
         items=[folder_item(db_path,p) for p in roots]
         items=[i for i in items if i["exists"] or i["path"].startswith("/data/")]
         return {"path":"/","parent":None,"items":items,"writable":False,"can_create":False,"truncated":False}

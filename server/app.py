@@ -18,7 +18,7 @@ from pydantic import field_validator, model_validator
 from fastapi import Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 
-VERSION = "2.0.0-alpha.27.2"
+VERSION = "2.0.0-alpha.28"
 SCHEMA_VERSION = 14
 LOG = logging.getLogger(__name__)
 
@@ -276,7 +276,7 @@ body:has(.workspace)>small{font-size:12px}
 @media(max-width:420px){.workspace .userspage .useractions{grid-template-columns:1fr}.workspace .userspage .usercard{padding:10px}.workspace .userspage .userpasswordform{padding:10px}.workspace .toolbar h2{font-size:21px}}
 .login-password{display:flex;gap:8px;align-items:center}.login-password input{flex:1;min-width:0;font-size:16px}.login-password button{margin:0;min-height:44px;flex:none}
 </style>
-</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.27.2 · AUTH-002</small><section>""" + body + "</section></body></html>")
+</head><body><h1>YaBooks Downloader</h1><small>2.0.0-alpha.28 · BOOKORBIT-002</small><section>""" + body + "</section></body></html>")
 
 
 def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) -> FastAPI:
@@ -349,7 +349,7 @@ def create_app(data_dir: Path | None = None, secure_cookie: bool | None = None) 
     def info(request: Request):
         require(request)
         return {"name": "YaBooks Downloader", "version": VERSION,
-                "features": {"downloads": True, "queue": True, "authentication": True, "bookorbit": integration.export_dir(db_path) is not None}}
+                "features": {"downloads": True, "queue": True, "authentication": True, "bookorbit": integration.export_dir(db_path) is not None or integration.audio_export_dir(db_path) is not None}}
 
     @app.post("/api/v1/auth/login")
     def login(request: Request, credentials: Credentials):
@@ -814,7 +814,7 @@ history.replaceState(null,'',location.pathname);
     @app.get("/api/v1/settings/integration")
     def integration_settings(request: Request):
         require(request)
-        return {"key_configured":integration.key_status(db_path),"export_enabled":integration.export_dir(db_path) is not None}
+        return {"key_configured":integration.key_status(db_path),"export_enabled":integration.export_dir(db_path) is not None,"audio_export_enabled":integration.audio_export_dir(db_path) is not None}
 
     @app.post("/api/v1/settings/integration/key")
     def integration_key(request: Request):
@@ -833,7 +833,7 @@ history.replaceState(null,'',location.pathname);
     def export_job(request: Request, job_id: str):
         require(request)
         require_json(request)
-        return integration.export(db_path,job_id,integration.export_dir(db_path))
+        return integration.export_local(db_path,job_id)
 
     @app.get("/api/v1/integration/catalogs")
     def external_catalogs(request: Request):

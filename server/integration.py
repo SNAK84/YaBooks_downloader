@@ -1,4 +1,4 @@
-"""Scoped machine credential and explicit, non-destructive EPUB export."""
+"""Scoped machine credential and explicit, non-destructive file export."""
 import hashlib
 import hmac
 import os
@@ -10,7 +10,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 from fastapi import HTTPException
-from server import metadata, queue, storage
+from server import audio_export, metadata, queue, storage
 
 
 def migrate(db):
@@ -63,6 +63,24 @@ def export_dir(db_path=None):
         return dest if dest.is_dir() else None
     except storage.StorageError:
         return None
+
+
+def audio_export_dir(db_path):
+    value=storage.load(db_path).export_audio
+    if not value:
+        return None
+    try:
+        dest=storage.directory(db_path,value)
+        return dest if dest.is_dir() else None
+    except storage.StorageError:
+        return None
+
+
+def export_local(path, job_id):
+    job=queue.get(path,job_id)
+    if job["format"] in audio_export.FORMATS:
+        return audio_export.export(path,job,audio_export_dir(path))
+    return export(path,job_id,export_dir(path))
 
 
 def export_status(path, job_id):
